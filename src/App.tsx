@@ -1,27 +1,31 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Bell, CheckCircle2 } from 'lucide-react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { CounterView } from './components/CounterView';
 import { CustomerView } from './components/CustomerView';
 import { KitchenView } from './components/KitchenView';
 import { LoginGate } from './components/LoginGate';
 import { TopBar, type StationView } from './components/TopBar';
-import { createInitialMenu, createInitialOrders } from './data/seed';
+import { createOrder, fetchMenuItems } from './lib/api';
+import { OrderStatusView } from './components/OrderStatusView';
+import { getSupabaseClient } from './lib/supabase';
 import type {
   ActiveTraySession,
   AuthRole,
   MenuCategory,
   MenuItem,
   Order,
-  OrderItem,
-  PaymentMethod,
 } from './types';
 import { playChime } from './utils/format';
 
 export default function App() {
+  const navigate = useNavigate();
+  const location = useLocation();
   const [activeView, setActiveView] = useState<StationView>('customer');
-  const [menu, setMenu] = useState<MenuItem[]>(() => createInitialMenu());
-  const [orders, setOrders] = useState<Order[]>(() => createInitialOrders(createInitialMenu()));
-  const [nextTicketNumber, setNextTicketNumber] = useState(106);
+  const [menu, setMenu] = useState<MenuItem[]>([]);
+  const [menuLoading, setMenuLoading] = useState(true);
+  const [menuError, setMenuError] = useState<string | null>(null);
+  const [orders, setOrders] = useState<Order[]>([]);
   const [tray, setTray] = useState<Record<string, number>>({});
   const [mobileTrayOpen, setMobileTrayOpen] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState(true);
@@ -29,6 +33,61 @@ export default function App() {
   const [readyAlerts, setReadyAlerts] = useState<Order[]>([]);
   const soundEnabledRef = useRef(soundEnabled);
   soundEnabledRef.current = soundEnabled;
+
+  useEffect(() => {
+    if (location.pathname.startsWith('/orders/')) return;
+    if (location.pathname === '/kitchen') setActiveView('kitchen');
+    else if (location.pathname === '/counter') setActiveView('counter');
+    else setActiveView('customer');
+  }, [location.pathname]);
+
+  useEffect(() => {
+    let active = true;
+    const restoreRole = async () => {
+      const supabase = getSupabaseClient();
+      const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
+      if (sessionError) throw sessionError;
+      const user = sessionData.session?.user;
+      if (!user) return;
+
+      const { data: staff, error: staffError } = await supabase
+        .from('staff_users')
+        .select('role, is_active')
+        .eq('id', user.id)
+        .maybeSingle();
+      if (staffError) throw staffError;
+      if (active && staff?.is_active) {
+        setSignedInRole(staff.role === 'ADMIN' ? 'admin' : 'staff');
+      }
+    };
+    void restoreRole().catch((error: unknown) => {
+      console.error('Could not restore staff session:', error);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+
+    void fetchMenuItems()
+      .then((items) => {
+        if (active) setMenu(items);
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          setMenuError(error instanceof Error ? error.message : 'Could not load the menu.');
+        }
+      })
+      .finally(() => {
+        if (active) setMenuLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const isStaffUnlocked = signedInRole === 'staff' || signedInRole === 'admin';
   const isAdminUnlocked = signedInRole === 'admin';
@@ -38,7 +97,11 @@ export default function App() {
     () =>
       menu.map((item) => {
         const inTray = tray[item.id] || 0;
-        const availableStock = Math.max(0, item.initialStock - item.soldCount - inTray);
+        const availableStock = item.soldOut
+          ? 0
+          : item.stockTracked
+            ? Math.max(0, item.initialStock - item.soldCount - inTray)
+            : Number.MAX_SAFE_INTEGER;
         return { ...item, availableStock };
       }),
     [menu, tray]
@@ -93,67 +156,43 @@ export default function App() {
   }, []);
 
   const handlePlaceOrder = useCallback(
-    async (paymentMethod: PaymentMethod, customerName: string): Promise<Order> => {
-      const orderItems: OrderItem[] = [];
-      let totalAmount = 0;
-
-      for (const [itemId, qty] of Object.entries(tray)) {
-        if (qty <= 0) continue;
-        const dish = menu.find((m) => m.id === itemId);
-        if (!dish) continue;
-        totalAmount += dish.price * qty;
-        orderItems.push({
-          itemId: dish.id,
-          name: dish.name,
-          quantity: qty,
-          unitPrice: dish.price,
-          ready: false,
-        });
-      }
-
-      if (orderItems.length === 0) {
-        throw new Error('Cannot place an empty order.');
-      }
-
-      const ticketNumber = nextTicketNumber;
-      const nowIso = new Date().toISOString();
-      const newOrder: Order = {
-        id: `ord-${ticketNumber}-${Date.now().toString(36)}`,
-        ticketNumber,
-        customerName: customerName.trim() || 'Diner',
-        items: orderItems,
-        totalAmount,
-        paymentMethod,
-        paymentStatus: 'Confirmed',
-        orderStatus: 'Preparing',
-        createdAt: nowIso,
-        readyAt: null,
-        pickedUpAt: null,
-      };
-
-      setNextTicketNumber((n) => n + 1);
-      setMenu((prev) =>
-        prev.map((dish) => {
-          const line = orderItems.find((i) => i.itemId === dish.id);
-          if (!line) return dish;
-          const soldCount = dish.soldCount + line.quantity;
-          return {
-            ...dish,
-            soldCount,
-            availableStock: Math.max(0, dish.initialStock - soldCount),
-          };
-        })
-      );
-      setOrders((prev) => [newOrder, ...prev]);
-      setTray({});
-
-      if (soundEnabledRef.current) {
-        playChime('ticket');
-      }
-      return newOrder;
-    },
-    [tray, menu, nextTicketNumber]
+    (input: {
+      customerName: string;
+      phone: string;
+      items: Array<{ menu_item_id: string; quantity: number }>;
+    }) => createOrder(input),
+    []
   );
+
+  const handleSignIn = useCallback(async (email: string, password: string, requiredRole: AuthRole) => {
+    const supabase = getSupabaseClient();
+    const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+    if (error) throw new Error(error.message);
+
+    const { data: staff, error: staffError } = await supabase
+      .from('staff_users')
+      .select('role, is_active')
+      .eq('id', data.user.id)
+      .maybeSingle();
+    if (staffError) throw new Error(staffError.message);
+
+    const actualRole = staff?.role === 'ADMIN' ? 'admin' : staff?.role === 'STAFF' ? 'staff' : null;
+    const allowed = staff?.is_active && actualRole
+      && (requiredRole === 'staff' || actualRole === 'admin');
+    if (!allowed) {
+      await supabase.auth.signOut();
+      throw new Error('This account does not have permission to access that station.');
+    }
+
+    setSignedInRole(actualRole);
+    return actualRole === 'admin' ? '/counter' : '/kitchen';
+  }, []);
+
+  const handleLogout = useCallback(() => {
+    setSignedInRole(null);
+    void getSupabaseClient().auth.signOut();
+    navigate('/');
+  }, [navigate]);
 
   const handleToggleItemReady = useCallback(async (orderId: string, itemId: string) => {
     setOrders((prev) =>
@@ -245,7 +284,9 @@ export default function App() {
         initialStock: Math.max(0, Math.round(payload.initialStock)),
         soldCount: 0,
         availableStock: Math.max(0, Math.round(payload.initialStock)),
-        imageUrl: '/src/assets/images/kenyan_githeri_1794905145815.jpg',
+        stockTracked: true,
+        soldOut: false,
+        imageUrl: '/assets/images/kenyan_githeri_1794905145815.jpg',
       };
       setMenu((prev) => [...prev, newItem]);
     },
@@ -315,11 +356,18 @@ export default function App() {
     [orders]
   );
 
+  if (location.pathname.startsWith('/orders/')) {
+    return <OrderStatusView />;
+  }
+
   return (
     <div className="min-h-screen flex flex-col bg-[#F6F9F7] text-[#1B2720]">
       <TopBar
         activeView={activeView}
-        onSelectView={setActiveView}
+        onSelectView={(view) => {
+          setActiveView(view);
+          navigate(view === 'customer' ? '/' : `/${view}`);
+        }}
         trayCount={traySummary.count}
         trayTotal={traySummary.total}
         activeKitchenCount={activeKitchenCount}
@@ -332,6 +380,7 @@ export default function App() {
             window.scrollTo({ top: 0, behavior: 'smooth' });
           } else {
             setActiveView('customer');
+            navigate('/');
           }
         }}
       />
@@ -358,10 +407,20 @@ export default function App() {
       )}
 
       <main className="flex-1">
+        {menuLoading && (
+          <p className="mx-auto max-w-[1240px] px-4 sm:px-6 py-3 text-sm text-[#4A5B51]" role="status">
+            Loading menu…
+          </p>
+        )}
+        {menuError && (
+          <p className="mx-auto max-w-[1240px] px-4 sm:px-6 py-3 text-sm text-[#B43E32]" role="alert">
+            {menuError}
+          </p>
+        )}
         {activeView === 'kitchen' && !isStaffUnlocked ? (
-          <LoginGate role="staff" onSignIn={(role) => setSignedInRole(role)} />
+          <LoginGate role="staff" onSignIn={handleSignIn} />
         ) : activeView === 'counter' && !isAdminUnlocked ? (
-          <LoginGate role="admin" onSignIn={(role) => setSignedInRole(role)} />
+          <LoginGate role="admin" onSignIn={handleSignIn} />
         ) : activeView === 'customer' ? (
           <CustomerView
             menu={menuWithStock}
@@ -369,9 +428,7 @@ export default function App() {
             onUpdateTrayItem={handleUpdateTrayItem}
             onClearTray={handleClearTray}
             onPlaceOrder={handlePlaceOrder}
-            onMarkPickedUp={handleMarkPickedUp}
-            readyAlerts={readyAlerts}
-            onDismissReadyAlert={dismissReadyAlert}
+            onOrderStarted={(orderId) => navigate(`/orders/${orderId}`)}
             mobileTrayOpen={mobileTrayOpen}
             onCloseMobileTray={() => setMobileTrayOpen(false)}
           />
@@ -381,7 +438,7 @@ export default function App() {
             activeTrays={activeTrays}
             soundEnabled={soundEnabled}
             onToggleSound={() => setSoundEnabled((v) => !v)}
-            onLogout={() => setSignedInRole(null)}
+            onLogout={handleLogout}
             onToggleItemReady={handleToggleItemReady}
             onMarkOrderReady={handleMarkOrderReady}
             onMarkPickedUp={handleMarkPickedUp}
@@ -390,7 +447,7 @@ export default function App() {
           <CounterView
             menu={menuWithStock}
             orders={orders}
-            onLogout={() => setSignedInRole(null)}
+            onLogout={handleLogout}
             onCreateMenuItem={handleCreateMenuItem}
             onUpdateMenuItem={handleUpdateMenuItem}
             onDeleteMenuItem={handleDeleteMenuItem}

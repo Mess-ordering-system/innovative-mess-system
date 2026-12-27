@@ -17,6 +17,8 @@ export interface MenuItem {
   initialStock: number;
   soldCount: number;
   availableStock: number;
+  stockTracked: boolean;
+  soldOut: boolean;
   imageUrl: string;
 }
 

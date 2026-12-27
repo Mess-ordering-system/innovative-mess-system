@@ -2,6 +2,19 @@ export function formatCurrency(amount: number): string {
   return `KES ${Math.round(amount).toLocaleString('en-KE')}`;
 }
 
+export function normalizeMpesaPhone(input: string): string | null {
+  const digits = input.trim().replace(/[\s()-]/g, '').replace(/^\+/, '');
+  let national: string | null = null;
+
+  if (/^0[17]\d{8}$/.test(digits)) {
+    national = `254${digits.slice(1)}`;
+  } else if (/^254[17]\d{8}$/.test(digits)) {
+    national = digits;
+  }
+
+  return national;
+}
+
 export function formatTime(iso: string): string {
   try {
     return new Date(iso).toLocaleTimeString([], {

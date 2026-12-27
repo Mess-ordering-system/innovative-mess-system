@@ -1,7 +1,5 @@
 import { useMemo, useState } from 'react';
 import {
-  Bell,
-  CheckCircle2,
   Minus,
   Plus,
   ShoppingBag,
@@ -10,18 +8,21 @@ import {
   Utensils,
   X,
 } from 'lucide-react';
-import type { MenuCategory, MenuItem, Order, PaymentMethod } from '../types';
-import { formatCurrency } from '../utils/format';
+import type { MenuCategory, MenuItem } from '../types';
+import { formatCurrency, normalizeMpesaPhone } from '../utils/format';
+import type { StartedOrder } from '../lib/api';
 
 interface CustomerViewProps {
   menu: MenuItem[];
   tray: Record<string, number>;
   onUpdateTrayItem: (itemId: string, delta: number) => void;
   onClearTray: () => void;
-  onPlaceOrder: (paymentMethod: PaymentMethod, customerName: string) => Promise<Order>;
-  onMarkPickedUp: (orderId: string) => Promise<void>;
-  readyAlerts: Order[];
-  onDismissReadyAlert: (orderId: string) => void;
+  onPlaceOrder: (input: {
+    customerName: string;
+    phone: string;
+    items: Array<{ menu_item_id: string; quantity: number }>;
+  }) => Promise<StartedOrder>;
+  onOrderStarted: (orderId: string) => void;
   mobileTrayOpen: boolean;
   onCloseMobileTray: () => void;
 }
@@ -39,9 +40,7 @@ export function CustomerView({
   onUpdateTrayItem,
   onClearTray,
   onPlaceOrder,
-  onMarkPickedUp,
-  readyAlerts,
-  onDismissReadyAlert,
+  onOrderStarted,
   mobileTrayOpen,
   onCloseMobileTray,
 }: CustomerViewProps) {
@@ -50,10 +49,8 @@ export function CustomerView({
   const [paymentModalOpen, setPaymentModalOpen] = useState(false);
   const [customerName, setCustomerName] = useState('');
   const [mpesaPhone, setMpesaPhone] = useState('');
-  const [mpesaPin, setMpesaPin] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [orderError, setOrderError] = useState<string | null>(null);
-  const [confirmedOrder, setConfirmedOrder] = useState<Order | null>(null);
 
   const filteredMenu = useMemo(() => {
     if (selectedCategory === 'All') return menu;
@@ -81,19 +78,30 @@ export function CustomerView({
   );
   const totalCount = trayLines.reduce((sum, line) => sum + line.quantity, 0);
 
-  const handleConfirmPayment = async () => {
-    if (!/^\d{4}$/.test(mpesaPin.trim())) {
-      setOrderError('Please enter your 4-digit M-Pesa PIN.');
+  const handleStartPayment = async () => {
+    if (!customerName.trim()) {
+      setOrderError('Enter your name to continue.');
+      return;
+    }
+    const phone = normalizeMpesaPhone(mpesaPhone);
+    if (!phone) {
+      setOrderError('Enter a valid Kenyan phone number.');
       return;
     }
     setSubmitting(true);
     setOrderError(null);
     try {
-      const created = await onPlaceOrder('M-Pesa', customerName);
+      const created = await onPlaceOrder({
+        customerName: customerName.trim(),
+        phone,
+        items: trayLines.map(({ item, quantity }) => ({
+          menu_item_id: item.id,
+          quantity,
+        })),
+      });
       setPaymentModalOpen(false);
-      setMpesaPin('');
       onCloseMobileTray();
-      setConfirmedOrder(created);
+      onOrderStarted(created.orderId);
     } catch (err) {
       setOrderError(err instanceof Error ? err.message : 'Unable to submit order.');
     } finally {
@@ -199,7 +207,6 @@ export function CustomerView({
           disabled={trayLines.length === 0}
           onClick={() => {
             setOrderError(null);
-            setMpesaPin('');
             setPaymentModalOpen(true);
           }}
           className="mt-3.5 w-full min-h-[44px] px-4 py-2.5 text-sm font-semibold text-white bg-[#1E964F] hover:bg-[#146B38] disabled:bg-[#D2E4D9] disabled:text-[#64756B] disabled:cursor-not-allowed rounded-lg shadow-[0_1px_2px_rgba(20,74,42,0.12)] transition-colors cursor-pointer tabular-nums"
@@ -230,74 +237,6 @@ export function CustomerView({
       </section>
 
       <div className="max-w-[1240px] mx-auto px-4 sm:px-6 py-9">
-        {/* Real-time Pickup Notification */}
-        {readyAlerts.length > 0 && (
-          <section aria-live="polite" className="mb-7 space-y-3">
-            {readyAlerts.map((order) => (
-              <div
-                key={order.id}
-                className="bg-[#EBF6EF] border border-[#C5E0D0] rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
-              >
-                <div className="flex items-start gap-3.5">
-                  <div className="w-10 h-10 rounded-lg bg-[#1E964F] text-white flex items-center justify-center shrink-0">
-                    <Bell className="w-5 h-5" aria-hidden="true" />
-                  </div>
-                  <div>
-                    <p className="font-display text-base font-semibold text-[#1B2720]">
-                      Order #{order.ticketNumber} is Ready for Pickup
-                    </p>
-                    <p className="text-sm text-[#4A5B51] mt-0.5">
-                      {order.items.map((i) => `${i.quantity}× ${i.name}`).join(', ')}
-                    </p>
-                  </div>
-                </div>
-                <div className="flex items-center gap-2.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onMarkPickedUp(order.id);
-                      onDismissReadyAlert(order.id);
-                    }}
-                    className="px-4 py-2 min-h-[40px] text-sm font-semibold text-white bg-[#1E964F] hover:bg-[#146B38] rounded-lg transition-colors cursor-pointer whitespace-nowrap"
-                  >
-                    Picked Up
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onDismissReadyAlert(order.id)}
-                    className="px-3.5 py-2 min-h-[40px] text-sm font-medium text-[#1B2720] bg-white hover:bg-[#F6F9F7] border border-[#D2E4D9] rounded-lg transition-colors cursor-pointer"
-                  >
-                    Dismiss
-                  </button>
-                </div>
-              </div>
-            ))}
-          </section>
-        )}
-
-        {/* Order Confirmation */}
-        {confirmedOrder && (
-          <section className="mb-7 bg-[#EBF6EF] border border-[#C5E0D0] rounded-xl p-4 sm:px-5 flex items-center justify-between gap-4">
-            <div className="flex items-center gap-3">
-              <CheckCircle2 className="w-5 h-5 text-[#1E964F] shrink-0" aria-hidden="true" />
-              <p className="text-sm font-medium text-[#1B2720]">
-                Order #{confirmedOrder.ticketNumber} payment confirmed &amp; sent to kitchen ·{' '}
-                <span className="font-mono font-semibold tabular-nums text-[#1E964F]">
-                  {formatCurrency(confirmedOrder.totalAmount)}
-                </span>{' '}
-                ({confirmedOrder.paymentMethod})
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setConfirmedOrder(null)}
-              className="text-xs font-medium text-[#4A5B51] hover:text-[#1E964F] transition-colors cursor-pointer"
-            >
-              Close
-            </button>
-          </section>
-        )}
-
         {/* Strictly Menu + Tray */}
         <div className="grid grid-cols-1 lg:grid-cols-[1fr_360px] gap-8 items-start">
           <section>
@@ -384,7 +323,11 @@ export function CustomerView({
                                   : 'text-[#188043]'
                             }`}
                           >
-                            {soldOut ? 'Sold out' : `${item.availableStock} left`}
+                            {soldOut
+                              ? 'Sold out'
+                              : item.stockTracked
+                                ? `${item.availableStock} left`
+                                : 'Available'}
                           </span>
                         </div>
 
@@ -495,7 +438,6 @@ export function CustomerView({
                 aria-label="Close payment prompt"
                 onClick={() => {
                   setPaymentModalOpen(false);
-                  setMpesaPin('');
                   setOrderError(null);
                 }}
                 className="w-9 h-9 flex items-center justify-center rounded-lg hover:bg-white/15 text-white transition-colors cursor-pointer"
@@ -507,7 +449,7 @@ export function CustomerView({
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                void handleConfirmPayment();
+                void handleStartPayment();
               }}
               className="p-6 space-y-4"
             >
@@ -525,11 +467,12 @@ export function CustomerView({
 
               <div>
                 <label htmlFor="pay-name" className="block text-xs font-medium text-[#4A5B51] mb-1.5">
-                  Your Name (optional)
+                  Your Name
                 </label>
                 <input
                   id="pay-name"
                   type="text"
+                  required
                   value={customerName}
                   onChange={(e) => setCustomerName(e.target.value)}
                   placeholder="e.g. Faith"
@@ -540,37 +483,18 @@ export function CustomerView({
 
               <div>
                 <label htmlFor="mpesa-phone" className="block text-xs font-medium text-[#4A5B51] mb-1.5">
-                  M-Pesa Phone Number (optional)
+                  M-Pesa Phone Number
                 </label>
                 <input
                   id="mpesa-phone"
                   type="tel"
+                  required
                   value={mpesaPhone}
                   onChange={(e) => setMpesaPhone(e.target.value)}
-                  placeholder="07XX XXX XXX"
-                  className="w-full px-3.5 py-2.5 text-sm bg-[#FAFDFB] border border-[#D2E4D9] rounded-lg text-[#1B2720] placeholder:text-[#7F8F85] focus:outline-none focus:bg-white focus:border-[#1E964F] transition-colors"
-                />
-              </div>
-
-              <div>
-                <label htmlFor="mpesa-pin-input" className="block text-xs font-medium text-[#4A5B51] mb-1.5">
-                  Enter your 4-digit M-Pesa PIN
-                </label>
-                <input
-                  id="mpesa-pin-input"
-                  type="password"
+                  placeholder="0712345678 or 254712345678"
+                  maxLength={13}
                   inputMode="numeric"
-                  maxLength={4}
-                  autoFocus
-                  required
-                  value={mpesaPin}
-                  onChange={(e) => {
-                    const digitsOnly = e.target.value.replace(/\D/g, '').slice(0, 4);
-                    setMpesaPin(digitsOnly);
-                    setOrderError(null);
-                  }}
-                  placeholder="••••"
-                  className="w-full px-4 py-3 text-center text-2xl tracking-[0.6em] font-mono bg-[#FAFDFB] border border-[#D2E4D9] rounded-lg text-[#1B2720] placeholder:text-[#7F8F85] focus:outline-none focus:bg-white focus:border-[#1E964F] transition-colors"
+                  className="w-full px-3.5 py-2.5 text-sm bg-[#FAFDFB] border border-[#D2E4D9] rounded-lg text-[#1B2720] placeholder:text-[#7F8F85] focus:outline-none focus:bg-white focus:border-[#1E964F] transition-colors"
                 />
               </div>
 
@@ -585,7 +509,6 @@ export function CustomerView({
                   type="button"
                   onClick={() => {
                     setPaymentModalOpen(false);
-                    setMpesaPin('');
                     setOrderError(null);
                   }}
                   className="flex-1 min-h-[44px] px-4 py-2 text-sm font-medium text-[#1B2720] bg-[#EBF6EF] hover:bg-[#D7ECE0] rounded-lg transition-colors cursor-pointer"
@@ -594,10 +517,14 @@ export function CustomerView({
                 </button>
                 <button
                   type="submit"
-                  disabled={submitting || mpesaPin.length !== 4}
+                  disabled={
+                    submitting ||
+                    !customerName.trim() ||
+                    !/^2547\d{8}$/.test(mpesaPhone.trim())
+                  }
                   className="flex-1 min-h-[44px] px-4 py-2 text-sm font-semibold text-white bg-[#1E964F] hover:bg-[#146B38] disabled:opacity-50 disabled:cursor-not-allowed rounded-lg shadow-[0_1px_2px_rgba(20,74,42,0.12)] transition-colors cursor-pointer tabular-nums"
                 >
-                  {submitting ? 'Processing...' : `Pay ${formatCurrency(totalAmount)}`}
+                  {submitting ? 'Starting...' : `Pay ${formatCurrency(totalAmount)}`}
                 </button>
               </div>
             </form>
