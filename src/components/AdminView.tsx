@@ -87,23 +87,8 @@ interface AdminViewProps {
   onSetItemStock: (itemId: string, initialStock: number) => void;
   onResetSoldCounts: () => void;
   // Staff
-  onAddStaff: (user: {
-    name: string;
-    email: string;
-    roleId: string;
-    active: boolean;
-    password: string;
-  }) => Promise<string | null>;
-  onUpdateStaff: (
-    id: string,
-    updates: {
-      name?: string;
-      email?: string;
-      roleId?: string;
-      active?: boolean;
-      password?: string;
-    }
-  ) => Promise<string | null>;
+  onAddStaff: (user: Omit<StaffUser, 'id' | 'addedAt'>) => void;
+  onUpdateStaff: (id: string, updates: Partial<Pick<StaffUser, 'name' | 'email' | 'roleId' | 'active'>>) => void;
   onDeleteStaff: (id: string) => void;
   // Roles
   onTogglePermission: (roleId: string, permKey: keyof PermissionSet) => void;
@@ -295,7 +280,7 @@ export function AdminView(props: AdminViewProps) {
       ord.items.forEach((line) => {
         const dish = menu.find((m) => m.id === line.itemId);
         const cat = dish?.category ?? 'Other';
-        categoryTotals.set(cat, (categoryTotals.get(cat) ?? 0) + line.unitPrice * line.quantity);
+        categoryTotals.set(cat, (categoryTotals.get(cat) ?? 0) + (line.unitPrice ?? line.price) * line.quantity);
       });
     });
     const revenueByCategory = Array.from(categoryTotals.entries()).sort((a, b) => b[1] - a[1]);
@@ -1356,7 +1341,7 @@ export function AdminView(props: AdminViewProps) {
                       </span>
                     </button>
                     <span className="font-mono text-xs text-[#4A5B51] tabular-nums">
-                      {formatCurrency(item.unitPrice * item.quantity)}
+                      {formatCurrency((item.unitPrice ?? item.price) * item.quantity)}
                     </span>
                   </li>
                 ))}

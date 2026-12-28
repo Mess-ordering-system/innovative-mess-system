@@ -1,0 +1,14 @@
+[functions.create-order]
+verify_jwt = false
+
+[functions.get-order]
+verify_jwt = false
+
+[functions.mpesa-callback]
+verify_jwt = false
+
+[functions.check-payments]
+verify_jwt = true
+
+[functions.expire-orders]
+verify_jwt = true

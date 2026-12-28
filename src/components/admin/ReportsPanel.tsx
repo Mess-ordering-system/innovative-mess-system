@@ -64,12 +64,12 @@ export function ReportsPanel({ menu, orders, payments }: ReportsPanelProps) {
       ord.items.forEach((line) => {
         const current = byDish.get(line.itemId) ?? { name: line.name, qty: 0, revenue: 0 };
         current.qty += line.quantity;
-        current.revenue += line.quantity * line.unitPrice;
+        current.revenue += line.quantity * (line.unitPrice ?? line.price);
         byDish.set(line.itemId, current);
 
         const dish = menu.find((m) => m.id === line.itemId);
         const cat = dish?.category ?? 'Other';
-        byCategory.set(cat, (byCategory.get(cat) ?? 0) + line.quantity * line.unitPrice);
+        byCategory.set(cat, (byCategory.get(cat) ?? 0) + line.quantity * (line.unitPrice ?? line.price));
       });
     });
 

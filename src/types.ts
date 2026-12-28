@@ -8,6 +8,8 @@ export type PaymentStatus = 'Pending' | 'Confirmed' | 'Failed' | 'Refunded';
 
 export type OrderStatus = 'Preparing' | 'Ready for Pickup' | 'Picked Up';
 
+export type AuthRole = 'staff' | 'admin';
+
 export type AdminSectionId =
   | 'dashboard'
   | 'menu'
@@ -30,6 +32,23 @@ export interface Category {
   isActive: boolean;
 }
 
+
+
+export interface ActiveTrayItem {
+  itemId: string;
+  name: string;
+  price: number;
+  quantity: number;
+}
+
+export interface ActiveTraySession {
+  sessionId: string;
+  customerName: string;
+  items: ActiveTrayItem[];
+  totalAmount: number;
+  updatedAt: string;
+}
+
 export interface MenuItem {
   id: string;
   name: string;
@@ -39,16 +58,19 @@ export interface MenuItem {
   initialStock: number;
   soldCount: number;
   availableStock: number;
-  isAvailable: boolean;
+  stockTracked?: boolean;
+  soldOut?: boolean;
+  isAvailable?: boolean;
   imageUrl: string;
 }
 
 export interface OrderItem {
   itemId: string;
   name: string;
+  price: number;
+  unitPrice?: number;
   quantity: number;
-  unitPrice: number;
-  ready: boolean;
+  ready?: boolean;
 }
 
 export interface Order {
@@ -61,6 +83,7 @@ export interface Order {
   totalAmount: number;
   paymentMethod: PaymentMethod;
   paymentStatus: PaymentStatus;
+  mpesaRef: string;
   orderStatus: OrderStatus;
   createdAt: string;
   readyAt: string | null;
@@ -87,17 +110,6 @@ export interface StaffUser {
   roleId: string;
   active: boolean;
   addedAt: string;
-  passwordHash?: string;
-  passwordSalt?: string;
-}
-
-export interface StudentAccount {
-  id: string;
-  name: string;
-  email: string;
-  passwordHash: string;
-  passwordSalt: string;
-  createdAt: string;
 }
 
 export interface PermissionSet {
@@ -118,7 +130,6 @@ export interface RoleDefinition {
   description: string;
   permissions: PermissionSet;
   isSystem?: boolean;
-  portalRole?: AppUserRole;
 }
 
 export interface NotificationItem {
@@ -133,7 +144,16 @@ export interface NotificationItem {
 export interface ActivityLog {
   id: string;
   actor: string;
-  area: 'Orders' | 'Menu' | 'Inventory' | 'Payments' | 'Kitchen' | 'Staff' | 'Roles' | 'Settings' | 'Auth';
+  area:
+    | 'Orders'
+    | 'Menu'
+    | 'Inventory'
+    | 'Payments'
+    | 'Kitchen'
+    | 'Staff'
+    | 'Roles'
+    | 'Settings'
+    | 'Auth';
   action: string;
   createdAt: string;
 }
