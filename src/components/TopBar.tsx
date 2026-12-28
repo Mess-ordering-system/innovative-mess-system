@@ -1,28 +1,19 @@
+import { LogIn } from 'lucide-react';
 import { formatCurrency } from '../utils/format';
 
 export type StationView = 'customer' | 'kitchen' | 'counter';
 
 interface TopBarProps {
-  activeView: StationView;
-  onSelectView: (view: StationView) => void;
+  onSignIn: () => void;
   trayCount: number;
   trayTotal: number;
-  activeKitchenCount: number;
-  pendingPaymentCount: number;
-  kitchenUnlocked: boolean;
-  adminUnlocked: boolean;
   onPrimaryAction: () => void;
 }
 
 export function TopBar({
-  activeView,
-  onSelectView,
+  onSignIn,
   trayCount,
   trayTotal,
-  activeKitchenCount,
-  pendingPaymentCount,
-  kitchenUnlocked,
-  adminUnlocked,
   onPrimaryAction,
 }: TopBarProps) {
   return (
@@ -35,26 +26,23 @@ export function TopBar({
         >
           Innovative Mess
         </a>
-        <nav className="flex items-center gap-2" aria-label="Main navigation">
-          <button type="button" onClick={() => onSelectView('customer')} aria-current={activeView === 'customer' ? 'page' : undefined}>
-            Menu
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={onSignIn}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-sm font-semibold text-[#188043] bg-[#EBF6EF] hover:bg-[#D7ECE0] border border-[#C6E2D1] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+          >
+            <LogIn className="w-4 h-4" aria-hidden="true" />
+            <span>Sign In</span>
           </button>
-          <button type="button" onClick={() => onSelectView('kitchen')} aria-current={activeView === 'kitchen' ? 'page' : undefined}>
-            Kitchen{activeKitchenCount > 0 ? ` (${activeKitchenCount})` : ''}
-            {kitchenUnlocked ? ' · signed in' : ''}
+          <button
+            type="button"
+            onClick={onPrimaryAction}
+            className="px-4 py-2 min-h-[40px] text-sm font-semibold text-white bg-[#188043] hover:bg-[#146B38] rounded-lg shadow-[0_1px_2px_rgba(20,74,42,0.12)] transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1E964F]"
+          >
+            {`Tray (${trayCount}) · ${formatCurrency(trayTotal)}`}
           </button>
-          <button type="button" onClick={() => onSelectView('counter')} aria-current={activeView === 'counter' ? 'page' : undefined}>
-            Counter{pendingPaymentCount > 0 ? ` (${pendingPaymentCount})` : ''}
-            {adminUnlocked ? ' · signed in' : ''}
-          </button>
-        </nav>
-        <button
-          type="button"
-          onClick={onPrimaryAction}
-          className="px-4 py-2 min-h-[40px] text-sm font-semibold text-white bg-[#188043] hover:bg-[#146B38] rounded-lg shadow-[0_1px_2px_rgba(20,74,42,0.12)] transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1E964F]"
-        >
-          {activeView === 'customer' ? `Tray (${trayCount}) · ${formatCurrency(trayTotal)}` : 'Customer menu'}
-        </button>
+        </div>
       </div>
     </header>
   );

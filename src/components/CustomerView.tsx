@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import {
   Minus,
   Plus,
+  Search,
   ShoppingBag,
   Smartphone,
   Trash2,
@@ -45,6 +46,7 @@ export function CustomerView({
   onCloseMobileTray,
 }: CustomerViewProps) {
   const [selectedCategory, setSelectedCategory] = useState<'All' | MenuCategory>('All');
+  const [searchQuery, setSearchQuery] = useState('');
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
   const [paymentModalOpen, setPaymentModalOpen] = useState(false);
   const [customerName, setCustomerName] = useState('');
@@ -53,9 +55,14 @@ export function CustomerView({
   const [orderError, setOrderError] = useState<string | null>(null);
 
   const filteredMenu = useMemo(() => {
-    if (selectedCategory === 'All') return menu;
-    return menu.filter((item) => item.category === selectedCategory);
-  }, [menu, selectedCategory]);
+    const query = searchQuery.trim().toLowerCase();
+    return menu.filter((item) => {
+      if (selectedCategory !== 'All' && item.category !== selectedCategory) return false;
+      return !query
+        || item.name.toLowerCase().includes(query)
+        || item.description.toLowerCase().includes(query);
+    });
+  }, [menu, selectedCategory, searchQuery]);
 
   const trayLines = useMemo(() => {
     return Object.entries(tray)
@@ -219,19 +226,13 @@ export function CustomerView({
 
   return (
     <div>
-      {/* Calm Dark Forest Hero Banner */}
       <section className="bg-[#1E964F] text-white">
         <div className="max-w-[1240px] mx-auto px-4 sm:px-6 py-10 sm:py-12 text-center">
-          <div className="text-xs font-medium text-[#D5F0DF] flex items-center justify-center gap-2">
-            <span>Innovative Mess</span>
-            <span aria-hidden="true">/</span>
-            <span>Order Menu</span>
-          </div>
           <h1 className="font-display text-2xl sm:text-4xl font-semibold tracking-tight mt-2 text-balance">
-            Mess Meal Ordering Portal
+            Fresh Campus Meals, Ready Fast
           </h1>
           <p className="text-sm text-[#D7ECE0] mt-2 max-w-xl mx-auto">
-            Select your meal, review your tray, and pay instantly
+            Select your meal, review your tray, and confirm directly with M-Pesa · Est. prep 10 mins
           </p>
         </div>
       </section>
@@ -240,17 +241,21 @@ export function CustomerView({
         {/* Strictly Menu + Tray */}
         <div className="grid grid-cols-1 lg:grid-cols-[1fr_360px] gap-8 items-start">
           <section>
-            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-6 pb-4 border-b border-[#DCE8E0]">
-              <div>
-                <h2 className="font-display text-xl font-semibold text-[#1B2720]">
-                  Available Dishes Today
-                </h2>
-                <p className="text-sm text-[#4A5B51] mt-1">
-                  Choose a dish below to add it to your meal tray.
-                </p>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6 pb-4 border-b border-[#DCE8E0]">
+              <div className="relative flex-1 max-w-sm">
+                <Search
+                  className="w-4 h-4 text-[#64756B] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                  aria-hidden="true"
+                />
+                <input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(event) => setSearchQuery(event.target.value)}
+                  placeholder="Search dishes..."
+                  className="w-full pl-10 pr-3.5 py-2 text-sm bg-white border border-[#D2E4D9] rounded-lg text-[#1B2720] placeholder:text-[#7F8F85] focus:outline-none focus:border-[#1E964F]"
+                />
               </div>
 
-              {/* Category Tabs */}
               <div
                 role="tablist"
                 aria-label="Menu Categories"

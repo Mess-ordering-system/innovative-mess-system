@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Bell, CheckCircle2 } from 'lucide-react';
+import { Bell } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { CounterView } from './components/CounterView';
 import { CustomerView } from './components/CustomerView';
@@ -351,11 +351,6 @@ export default function App() {
     return { count, total };
   }, [tray, menu]);
 
-  const activeKitchenCount = useMemo(
-    () => orders.filter((o) => o.orderStatus === 'Preparing').length,
-    [orders]
-  );
-
   if (location.pathname.startsWith('/orders/')) {
     return <OrderStatusView />;
   }
@@ -363,17 +358,12 @@ export default function App() {
   return (
     <div className="min-h-screen flex flex-col bg-[#F6F9F7] text-[#1B2720]">
       <TopBar
-        activeView={activeView}
-        onSelectView={(view) => {
-          setActiveView(view);
-          navigate(view === 'customer' ? '/' : `/${view}`);
+        onSignIn={() => {
+          setActiveView('kitchen');
+          navigate('/kitchen');
         }}
         trayCount={traySummary.count}
         trayTotal={traySummary.total}
-        activeKitchenCount={activeKitchenCount}
-        pendingPaymentCount={0}
-        kitchenUnlocked={isStaffUnlocked}
-        adminUnlocked={isAdminUnlocked}
         onPrimaryAction={() => {
           if (activeView === 'customer') {
             setMobileTrayOpen(true);
@@ -456,38 +446,6 @@ export default function App() {
         )}
       </main>
 
-      <footer className="border-t border-[#DCE8E0] bg-[#EEF5F0] mt-14">
-        <div className="max-w-[1240px] mx-auto px-4 sm:px-6 py-5 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-[#4A5B51]">
-          <span>Innovative Mess System · UI/UX Design Prototype</span>
-          <div className="flex items-center gap-5">
-            <button
-              type="button"
-              onClick={() => setActiveView('customer')}
-              className="hover:text-[#1E964F] transition-colors cursor-pointer"
-            >
-              Order Menu
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveView('kitchen')}
-              className="hover:text-[#1E964F] transition-colors cursor-pointer"
-            >
-              Kitchen Display
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveView('counter')}
-              className="hover:text-[#1E964F] transition-colors cursor-pointer"
-            >
-              Admin Dashboard
-            </button>
-            <span className="inline-flex items-center gap-1.5 text-[#1E964F] font-medium">
-              <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Service Active</span>
-            </span>
-          </div>
-        </div>
-      </footer>
     </div>
   );
 }
