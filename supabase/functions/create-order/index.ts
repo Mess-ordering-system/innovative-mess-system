@@ -37,13 +37,14 @@ Deno.serve(async (request: Request) => {
       return jsonResponse({ error: 'Enter a valid Kenyan phone number.' }, 400);
     }
 
-    const customerId = await getOptionalUserId(request);
-    const { data: prepared, error: prepareError } = await supabase.rpc('begin_order_payment', {
+    const userId = await getOptionalUserId(request);
+    const { data: prepared, error: prepareError } = await supabase.rpc('begin_order_payment_with_user', {
       p_order_id: body.orderId ?? null,
       p_customer_name: body.customerName ?? null,
       p_phone: phone,
       p_items: body.items ?? null,
-      p_customer_id: customerId,
+      p_customer_id: userId,
+      p_user_id: userId,
     });
 
     if (prepareError) {

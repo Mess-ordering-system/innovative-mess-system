@@ -4,7 +4,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { CounterView } from './components/CounterView';
 import { CustomerView } from './components/CustomerView';
 import { KitchenView } from './components/KitchenView';
-import { LoginGate } from './components/LoginGate';
+import { LoginGate, LoginModal } from './components/LoginGate';
 import { TopBar, type StationView } from './components/TopBar';
 import { createOrder, fetchMenuItems } from './lib/api';
 import { OrderStatusView } from './components/OrderStatusView';
@@ -18,6 +18,13 @@ import type {
 } from './types';
 import { playChime } from './utils/format';
 
+function getCustomerDisplayName(metadata: Record<string, unknown> | undefined, email: string | undefined) {
+  const fullName = metadata?.full_name;
+  return typeof fullName === 'string' && fullName.trim()
+    ? fullName.trim()
+    : email?.split('@')[0] || 'Customer';
+}
+
 export default function App() {
   const navigate = useNavigate();
   const location = useLocation();
@@ -29,7 +36,9 @@ export default function App() {
   const [tray, setTray] = useState<Record<string, number>>({});
   const [mobileTrayOpen, setMobileTrayOpen] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState(true);
-  const [signedInRole, setSignedInRole] = useState<AuthRole | null>(null);
+  const [signedInRole, setSignedInRole] = useState<AuthRole | 'student' | null>(null);
+  const [customerName, setCustomerName] = useState<string | null>(null);
+  const [loginModalOpen, setLoginModalOpen] = useState(false);
   const [readyAlerts, setReadyAlerts] = useState<Order[]>([]);
   const soundEnabledRef = useRef(soundEnabled);
   soundEnabledRef.current = soundEnabled;
@@ -56,8 +65,12 @@ export default function App() {
         .eq('id', user.id)
         .maybeSingle();
       if (staffError) throw staffError;
-      if (active && staff?.is_active) {
+      if (active && !staff) {
+        setSignedInRole('student');
+        setCustomerName(getCustomerDisplayName(user.user_metadata, user.email));
+      } else if (active && staff?.is_active) {
         setSignedInRole(staff.role === 'ADMIN' ? 'admin' : 'staff');
+        setCustomerName(null);
       }
     };
     void restoreRole().catch((error: unknown) => {
@@ -164,7 +177,7 @@ export default function App() {
     []
   );
 
-  const handleSignIn = useCallback(async (email: string, password: string, requiredRole: AuthRole) => {
+  const handleSignIn = useCallback(async (email: string, password: string, requiredRole?: AuthRole) => {
     const supabase = getSupabaseClient();
     const { data, error } = await supabase.auth.signInWithPassword({ email, password });
     if (error) throw new Error(error.message);
@@ -176,20 +189,49 @@ export default function App() {
       .maybeSingle();
     if (staffError) throw new Error(staffError.message);
 
+    if (!staff) {
+      if (requiredRole) {
+        await supabase.auth.signOut();
+        throw new Error('This account does not have permission to access that station.');
+      }
+      setSignedInRole('student');
+      setCustomerName(getCustomerDisplayName(data.user.user_metadata, data.user.email));
+      return '/';
+    }
+
     const actualRole = staff?.role === 'ADMIN' ? 'admin' : staff?.role === 'STAFF' ? 'staff' : null;
     const allowed = staff?.is_active && actualRole
-      && (requiredRole === 'staff' || actualRole === 'admin');
+      && (!requiredRole || requiredRole === 'staff' || actualRole === 'admin');
     if (!allowed) {
       await supabase.auth.signOut();
       throw new Error('This account does not have permission to access that station.');
     }
 
     setSignedInRole(actualRole);
+    setCustomerName(null);
     return actualRole === 'admin' ? '/counter' : '/kitchen';
+  }, []);
+
+  const handleSignUp = useCallback(async (name: string, email: string, password: string) => {
+    const { data, error } = await getSupabaseClient().auth.signUp({
+      email,
+      password,
+      options: { data: { full_name: name } },
+    });
+    if (error) throw new Error(error.message);
+    if (data.session) {
+      setSignedInRole('student');
+      setCustomerName(getCustomerDisplayName(
+        data.session.user.user_metadata,
+        data.session.user.email
+      ));
+    }
+    return data.session !== null;
   }, []);
 
   const handleLogout = useCallback(() => {
     setSignedInRole(null);
+    setCustomerName(null);
     void getSupabaseClient().auth.signOut();
     navigate('/');
   }, [navigate]);
@@ -359,9 +401,10 @@ export default function App() {
     <div className="min-h-screen flex flex-col bg-[#F6F9F7] text-[#1B2720]">
       <TopBar
         onSignIn={() => {
-          setActiveView('kitchen');
-          navigate('/kitchen');
+          setLoginModalOpen(true);
         }}
+        customerName={signedInRole === 'student' ? customerName : null}
+        onSignOut={handleLogout}
         trayCount={traySummary.count}
         trayTotal={traySummary.total}
         onPrimaryAction={() => {
@@ -446,6 +489,12 @@ export default function App() {
         )}
       </main>
 
+      <LoginModal
+        open={loginModalOpen}
+        onSignIn={(email, password) => handleSignIn(email, password)}
+        onSignUp={handleSignUp}
+        onClose={() => setLoginModalOpen(false)}
+      />
     </div>
   );
 }
