@@ -2,6 +2,19 @@ import { useMemo, useState } from 'react';
 import { CheckCircle2, Download, LogOut, Plus, Settings, Trash2 } from 'lucide-react';
 import type { MenuCategory, MenuItem, Order } from '../types';
 import { formatCurrency, formatTime } from '../utils/format';
+import { getSupabaseClient } from '../lib/supabase';
+
+interface PickupOrder {
+  id: string;
+  customer_name: string;
+  order_no: string;
+  status: string;
+  items: Array<{
+    name: string;
+    quantity: number;
+    unit_price_kes: number;
+  }>;
+}
 
 interface CounterViewProps {
   menu: MenuItem[];
@@ -44,6 +57,11 @@ export function CounterView({
 }: CounterViewProps) {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [adminEditorOpen, setAdminEditorOpen] = useState(false);
+  const [pickupCode, setPickupCode] = useState('');
+  const [pickupOrder, setPickupOrder] = useState<PickupOrder | null>(null);
+  const [pickupBusy, setPickupBusy] = useState(false);
+  const [pickupError, setPickupError] = useState<string | null>(null);
+  const [pickupNotice, setPickupNotice] = useState<string | null>(null);
 
   const [newName, setNewName] = useState('');
   const [newCategory, setNewCategory] = useState<MenuCategory>('Mains');
@@ -183,6 +201,44 @@ export function CounterView({
     URL.revokeObjectURL(url);
   };
 
+  const verifyPickupCode = async (action: 'lookup' | 'hand_over') => {
+    setPickupBusy(true);
+    setPickupError(null);
+    setPickupNotice(null);
+    try {
+      const { data, error } = await getSupabaseClient().functions.invoke<{
+        order?: PickupOrder;
+        error?: string;
+      }>('verify-code', {
+        body: { action, pickupCode: pickupCode.trim().toUpperCase() },
+      });
+      if (error) {
+        let detail = error.message;
+        if (error.context instanceof Response) {
+          try {
+            const payload = await error.context.json() as { error?: string };
+            detail = payload.error ?? detail;
+          } catch {
+            // Use the Functions client message when the response has no JSON body.
+          }
+        }
+        throw new Error(detail);
+      }
+      if (!data?.order) {
+        throw new Error(data?.error ?? 'No active order was found for that pickup code.');
+      }
+      setPickupOrder(data.order);
+      if (action === 'hand_over') {
+        setPickupNotice(`Order ${data.order.order_no} has been collected.`);
+      }
+    } catch (error) {
+      setPickupOrder(null);
+      setPickupError(error instanceof Error ? error.message : 'Could not verify this pickup code.');
+    } finally {
+      setPickupBusy(false);
+    }
+  };
+
   const radius = 56;
   const circumference = 2 * Math.PI * radius;
   let offsetAccum = 0;
@@ -241,6 +297,90 @@ export function CounterView({
             </button>
           </div>
         </div>
+
+        <section className="card-soft overflow-hidden">
+          <div className="px-6 py-4 bg-[#EBF6EF] border-b border-[#D2E4D9]">
+            <h2 className="font-display text-base font-semibold text-[#1E964F]">
+              Verify Pickup Code
+            </h2>
+            <p className="mt-1 text-xs text-[#4A5B51]">
+              Look up an active five-character code, then hand over the order.
+            </p>
+          </div>
+          <div className="p-6">
+            <form
+              onSubmit={(event) => {
+                event.preventDefault();
+                void verifyPickupCode('lookup');
+              }}
+              className="flex flex-col sm:flex-row gap-3"
+            >
+              <label htmlFor="counter-pickup-code" className="sr-only">Pickup code</label>
+              <input
+                id="counter-pickup-code"
+                type="text"
+                required
+                minLength={5}
+                maxLength={5}
+                autoCapitalize="characters"
+                autoComplete="off"
+                value={pickupCode}
+                onChange={(event) => {
+                  setPickupCode(event.target.value.toUpperCase());
+                  setPickupOrder(null);
+                  setPickupError(null);
+                  setPickupNotice(null);
+                }}
+                placeholder="Enter 5-character code"
+                className="w-full sm:max-w-xs px-3.5 py-2.5 font-mono tracking-widest uppercase text-sm bg-[#FAFDFB] border border-[#D2E4D9] rounded-lg text-[#1B2720] focus:outline-none focus:bg-white focus:border-[#1E964F]"
+              />
+              <button
+                type="submit"
+                disabled={pickupBusy || pickupCode.trim().length !== 5}
+                className="min-h-[42px] px-4 py-2 text-sm font-semibold text-white bg-[#1E964F] hover:bg-[#146B38] disabled:opacity-60 disabled:cursor-not-allowed rounded-lg cursor-pointer"
+              >
+                {pickupBusy ? 'Checking…' : 'Find Order'}
+              </button>
+            </form>
+
+            {pickupError && (
+              <p role="alert" className="mt-4 text-sm text-[#B43E32]">{pickupError}</p>
+            )}
+            {pickupNotice && (
+              <p role="status" className="mt-4 text-sm font-medium text-[#176B3A]">{pickupNotice}</p>
+            )}
+            {pickupOrder && (
+              <div className="mt-5 rounded-lg border border-[#DCE8E0] bg-[#FAFDFB] p-4">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <p className="font-semibold text-[#1B2720]">{pickupOrder.customer_name}</p>
+                    <p className="mt-1 text-xs text-[#64756B]">
+                      Order {pickupOrder.order_no} · {pickupOrder.status}
+                    </p>
+                  </div>
+                  {pickupOrder.status !== 'COLLECTED' && (
+                    <button
+                      type="button"
+                      disabled={pickupBusy}
+                      onClick={() => void verifyPickupCode('hand_over')}
+                      className="min-h-[40px] px-4 py-2 text-sm font-semibold text-white bg-[#1E964F] hover:bg-[#146B38] disabled:opacity-60 rounded-lg cursor-pointer"
+                    >
+                      {pickupBusy ? 'Processing…' : 'Hand over'}
+                    </button>
+                  )}
+                </div>
+                <ul className="mt-3 space-y-1 text-sm text-[#4A5B51]">
+                  {pickupOrder.items.map((item, index) => (
+                    <li key={`${item.name}-${index}`} className="flex justify-between gap-3">
+                      <span>{item.quantity} × {item.name}</span>
+                      <span>{formatCurrency(item.unit_price_kes * item.quantity)}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        </section>
 
         {/* Admin-Only Menu Editor */}
         {adminEditorOpen && (

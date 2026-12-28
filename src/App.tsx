@@ -4,17 +4,27 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { CounterView } from './components/CounterView';
 import { CustomerView } from './components/CustomerView';
 import { KitchenView } from './components/KitchenView';
+import { AdminView } from './components/AdminView';
 import { LoginGate, LoginModal } from './components/LoginGate';
 import { TopBar, type StationView } from './components/TopBar';
 import { createOrder, fetchMenuItems } from './lib/api';
 import { OrderStatusView } from './components/OrderStatusView';
 import { getSupabaseClient } from './lib/supabase';
+import { DEFAULT_ROLES, DEFAULT_SETTINGS, INITIAL_CATEGORIES } from './data/seed';
 import type {
+  ActivityLog,
   ActiveTraySession,
   AuthRole,
+  Category,
   MenuCategory,
   MenuItem,
+  NotificationItem,
   Order,
+  PaymentRecord,
+  PermissionSet,
+  RoleDefinition,
+  StaffUser,
+  SystemSettings,
 } from './types';
 import { playChime } from './utils/format';
 
@@ -38,6 +48,21 @@ export default function App() {
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [signedInRole, setSignedInRole] = useState<AuthRole | 'student' | null>(null);
   const [customerName, setCustomerName] = useState<string | null>(null);
+  const [adminName, setAdminName] = useState('Administrator');
+  const [adminCategories, setAdminCategories] = useState<Category[]>(INITIAL_CATEGORIES);
+  const [adminSettings, setAdminSettings] = useState<SystemSettings>(DEFAULT_SETTINGS);
+  const [adminStaff, setAdminStaff] = useState<StaffUser[]>([]);
+  const [adminRoles, setAdminRoles] = useState<RoleDefinition[]>(DEFAULT_ROLES);
+  const [adminNotifications, setAdminNotifications] = useState<NotificationItem[]>([]);
+  const [adminActivityLogs, setAdminActivityLogs] = useState<ActivityLog[]>([]);
+  const [payments, setPayments] = useState<PaymentRecord[]>([]);
+  const [dailySummary, setDailySummary] = useState<{
+    paid_orders: number;
+    sales_kes: number;
+    late_paid_waiting: number;
+  } | null>(null);
+  const [dailySummaryLoading, setDailySummaryLoading] = useState(false);
+  const [dailySummaryError, setDailySummaryError] = useState<string | null>(null);
   const [loginModalOpen, setLoginModalOpen] = useState(false);
   const [readyAlerts, setReadyAlerts] = useState<Order[]>([]);
   const soundEnabledRef = useRef(soundEnabled);
@@ -61,7 +86,7 @@ export default function App() {
 
       const { data: staff, error: staffError } = await supabase
         .from('staff_users')
-        .select('role, is_active')
+        .select('role, is_active, full_name')
         .eq('id', user.id)
         .maybeSingle();
       if (staffError) throw staffError;
@@ -70,6 +95,7 @@ export default function App() {
         setCustomerName(getCustomerDisplayName(user.user_metadata, user.email));
       } else if (active && staff?.is_active) {
         setSignedInRole(staff.role === 'ADMIN' ? 'admin' : 'staff');
+        setAdminName(staff.full_name);
         setCustomerName(null);
       }
     };
@@ -101,6 +127,84 @@ export default function App() {
       active = false;
     };
   }, []);
+
+  useEffect(() => {
+    const supabase = getSupabaseClient();
+    const channel = supabase
+      .channel('public-menu-items')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'menu_items' },
+        () => {
+          void fetchMenuItems()
+            .then((items) => setMenu(items))
+            .catch((error: unknown) => {
+              setMenuError(error instanceof Error ? error.message : 'Could not refresh the menu.');
+            });
+        }
+      )
+      .subscribe((status) => {
+        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          console.error(`Menu realtime subscription status: ${status}`);
+        }
+      });
+
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (location.pathname !== '/admin' || signedInRole !== 'admin') {
+      setDailySummary(null);
+      setDailySummaryError(null);
+      setDailySummaryLoading(false);
+      return;
+    }
+
+    let active = true;
+    const loadDailySummary = async () => {
+      setDailySummaryLoading(true);
+      const startOfDay = new Date();
+      startOfDay.setUTCHours(0, 0, 0, 0);
+      const endOfDay = new Date(startOfDay);
+      endOfDay.setDate(endOfDay.getDate() + 1);
+      const { data, error } = await getSupabaseClient()
+        .from('daily_summary')
+        .select('paid_orders, sales_kes, late_paid_waiting')
+        .gte('day', startOfDay.toISOString())
+        .lt('day', endOfDay.toISOString())
+        .maybeSingle();
+
+      if (!active) return;
+      if (error) {
+        setDailySummaryError(error.message);
+      } else {
+        setDailySummary({
+          paid_orders: data?.paid_orders ?? 0,
+          sales_kes: data?.sales_kes ?? 0,
+          late_paid_waiting: data?.late_paid_waiting ?? 0,
+        });
+        setDailySummaryError(null);
+      }
+      setDailySummaryLoading(false);
+    };
+
+    void loadDailySummary();
+    const channel = getSupabaseClient()
+      .channel('admin-daily-summary')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'orders' }, () => {
+        void loadDailySummary();
+      })
+      .subscribe();
+    const refreshTimer = window.setInterval(() => void loadDailySummary(), 30_000);
+
+    return () => {
+      active = false;
+      window.clearInterval(refreshTimer);
+      void getSupabaseClient().removeChannel(channel);
+    };
+  }, [location.pathname, signedInRole]);
 
   const isStaffUnlocked = signedInRole === 'staff' || signedInRole === 'admin';
   const isAdminUnlocked = signedInRole === 'admin';
@@ -184,7 +288,7 @@ export default function App() {
 
     const { data: staff, error: staffError } = await supabase
       .from('staff_users')
-      .select('role, is_active')
+      .select('role, is_active, full_name')
       .eq('id', data.user.id)
       .maybeSingle();
     if (staffError) throw new Error(staffError.message);
@@ -208,8 +312,9 @@ export default function App() {
     }
 
     setSignedInRole(actualRole);
+    setAdminName(staff?.full_name ?? 'Administrator');
     setCustomerName(null);
-    return actualRole === 'admin' ? '/counter' : '/kitchen';
+    return actualRole === 'admin' ? '/admin' : '/kitchen';
   }, []);
 
   const handleSignUp = useCallback(async (name: string, email: string, password: string) => {
@@ -232,9 +337,34 @@ export default function App() {
   const handleLogout = useCallback(() => {
     setSignedInRole(null);
     setCustomerName(null);
+    setAdminName('Administrator');
     void getSupabaseClient().auth.signOut();
     navigate('/');
   }, [navigate]);
+
+  const handleToggleSoldOut = useCallback(async (itemId: string) => {
+    const item = menu.find((entry) => entry.id === itemId);
+    if (!item) throw new Error('Menu item no longer exists.');
+    const soldOut = !item.soldOut;
+    const { error } = await getSupabaseClient()
+      .from('menu_items')
+      .update({ sold_out: soldOut })
+      .eq('id', itemId);
+    if (error) throw new Error(`Could not update sold-out status: ${error.message}`);
+    setMenu((current) =>
+      current.map((entry) =>
+        entry.id === itemId
+          ? {
+              ...entry,
+              soldOut,
+              availableStock: soldOut ? 0 : entry.stockTracked
+                ? Math.max(0, entry.initialStock - entry.soldCount)
+                : Number.MAX_SAFE_INTEGER,
+            }
+          : entry
+      )
+    );
+  }, [menu]);
 
   const handleToggleItemReady = useCallback(async (orderId: string, itemId: string) => {
     setOrders((prev) =>
@@ -393,8 +523,173 @@ export default function App() {
     return { count, total };
   }, [tray, menu]);
 
+  if (location.pathname === '/admin') {
+    if (!isAdminUnlocked) {
+      return <LoginGate role="admin" onSignIn={handleSignIn} />;
+    }
+
+    return (
+      <AdminView
+        adminName={adminName}
+        dailySummary={dailySummary}
+        dailySummaryLoading={dailySummaryLoading}
+        dailySummaryError={dailySummaryError}
+        menu={menuWithStock}
+        categories={adminCategories}
+        orders={orders}
+        payments={payments}
+        staff={adminStaff}
+        roles={adminRoles}
+        notifications={adminNotifications}
+        activityLogs={adminActivityLogs}
+        settings={adminSettings}
+        onNavigatePortal={(view) => {
+          if (view === 'kitchen') {
+            setActiveView('kitchen');
+            navigate('/kitchen');
+          } else {
+            setActiveView('customer');
+            navigate('/');
+          }
+        }}
+        onLogout={handleLogout}
+        onAddMenuItem={(item) => {
+          void handleCreateMenuItem({
+            name: item.name,
+            category: item.category,
+            price: item.price,
+            initialStock: item.initialStock,
+            description: item.description,
+          });
+        }}
+        onUpdateMenuItem={(itemId, updates) => {
+          setMenu((current) =>
+            current.map((item) =>
+              item.id === itemId
+                ? {
+                    ...item,
+                    ...updates,
+                    availableStock: updates.isAvailable === false || item.soldOut
+                      ? 0
+                      : item.stockTracked
+                        ? Math.max(0, (updates.initialStock ?? item.initialStock) - item.soldCount)
+                        : Number.MAX_SAFE_INTEGER,
+                  }
+                : item
+            )
+          );
+        }}
+        onToggleSoldOut={handleToggleSoldOut}
+        onDeleteMenuItem={handleDeleteMenuItem}
+        onAddCategory={(name) => {
+          setAdminCategories((current) => [
+            ...current,
+            { id: crypto.randomUUID(), name, sortOrder: current.length + 1, isActive: true },
+          ]);
+        }}
+        onUpdateCategory={(id, updates) => {
+          setAdminCategories((current) =>
+            current.map((category) => category.id === id ? { ...category, ...updates } : category)
+          );
+        }}
+        onDeleteCategory={(id) => {
+          setAdminCategories((current) => current.filter((category) => category.id !== id));
+        }}
+        onResetMenu={() => {
+          void fetchMenuItems().then(setMenu).catch((error: unknown) => {
+            setMenuError(error instanceof Error ? error.message : 'Could not refresh the menu.');
+          });
+        }}
+        onToggleOrderItemReady={(orderId, itemId) => {
+          void handleToggleItemReady(orderId, itemId);
+        }}
+        onUpdateOrderStatus={(orderId, nextStatus) => {
+          setOrders((current) => current.map((order) =>
+            order.id === orderId ? { ...order, orderStatus: nextStatus } : order
+          ));
+        }}
+        onDeleteOrder={(orderId) => {
+          setOrders((current) => current.filter((order) => order.id !== orderId));
+        }}
+        onUpdatePaymentStatus={(paymentId, status) => {
+          setPayments((current) => current.map((payment) =>
+            payment.id === paymentId ? { ...payment, status } : payment
+          ));
+        }}
+        onRestockItem={(itemId, addQty) => {
+          void handleUpdateMenuItem(itemId, {
+            initialStock: (menu.find((item) => item.id === itemId)?.initialStock ?? 0) + addQty,
+          });
+        }}
+        onSetItemStock={(itemId, initialStock) => {
+          void handleUpdateMenuItem(itemId, { initialStock });
+        }}
+        onResetSoldCounts={() => {
+          setMenu((current) => current.map((item) => ({ ...item, soldCount: 0 })));
+        }}
+        onAddStaff={(member) => {
+          setAdminStaff((current) => [
+            ...current,
+            { ...member, id: crypto.randomUUID(), addedAt: new Date().toISOString() },
+          ]);
+        }}
+        onUpdateStaff={(id, updates) => {
+          setAdminStaff((current) =>
+            current.map((member) => member.id === id ? { ...member, ...updates } : member)
+          );
+        }}
+        onDeleteStaff={(id) => {
+          setAdminStaff((current) => current.filter((member) => member.id !== id));
+        }}
+        onTogglePermission={(roleId, permKey: keyof PermissionSet) => {
+          setAdminRoles((current) => current.map((role) =>
+            role.id === roleId
+              ? { ...role, permissions: { ...role.permissions, [permKey]: !role.permissions[permKey] } }
+              : role
+          ));
+        }}
+        onAddRole={(name, description) => {
+          setAdminRoles((current) => [
+            ...current,
+            {
+              id: crypto.randomUUID(),
+              name,
+              description,
+              permissions: {
+                manageMenu: false,
+                manageInventory: false,
+                manageOrders: false,
+                manageKitchen: false,
+                managePayments: false,
+                manageStaff: false,
+                manageSettings: false,
+                viewReports: false,
+                viewLogs: false,
+              },
+            },
+          ]);
+        }}
+        onDeleteRole={(roleId) => {
+          setAdminRoles((current) => current.filter((role) => role.id !== roleId));
+        }}
+        onMarkNotificationRead={(id) => {
+          setAdminNotifications((current) =>
+            current.map((notification) => notification.id === id ? { ...notification, read: true } : notification)
+          );
+        }}
+        onMarkAllNotificationsRead={() => {
+          setAdminNotifications((current) => current.map((notification) => ({ ...notification, read: true })));
+        }}
+        onClearNotifications={() => setAdminNotifications([])}
+        onClearLogs={() => setAdminActivityLogs([])}
+        onSaveSettings={setAdminSettings}
+      />
+    );
+  }
+
   if (location.pathname.startsWith('/orders/')) {
-    return <OrderStatusView />;
+    const orderId = location.pathname.slice('/orders/'.length).split('/')[0];
+    return <OrderStatusView orderId={orderId} />;
   }
 
   return (

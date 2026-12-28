@@ -1,9 +1,25 @@
-const DARAJA_BASE_URL = 'https://sandbox.safaricom.co.ke';
-
-function requiredEnv(name: string): string {
-  const value = Deno.env.get(name);
+function requiredEnv(name: string, fallbackName?: string): string {
+  const value = Deno.env.get(name) ?? (fallbackName ? Deno.env.get(fallbackName) : undefined);
   if (!value) throw new Error(`Missing required secret: ${name}`);
   return value;
+}
+
+function darajaBaseUrl(): string {
+  const environment = requiredEnv('DARAJA_ENV');
+  if (environment === 'sandbox') return 'https://sandbox.safaricom.co.ke';
+  if (environment === 'production') return 'https://api.safaricom.co.ke';
+  throw new Error('DARAJA_ENV must be sandbox or production.');
+}
+
+async function readDarajaPayload(response: Response): Promise<Record<string, unknown>> {
+  try {
+    const payload: unknown = await response.json();
+    return payload && typeof payload === 'object'
+      ? payload as Record<string, unknown>
+      : {};
+  } catch {
+    throw new Error(`Daraja returned an invalid response (HTTP ${response.status}).`);
+  }
 }
 
 function nairobiTimestamp(): string {
@@ -26,12 +42,12 @@ async function getAccessToken(): Promise<string> {
     `${requiredEnv('DARAJA_CONSUMER_KEY')}:${requiredEnv('DARAJA_CONSUMER_SECRET')}`,
   );
   const response = await fetch(
-    `${DARAJA_BASE_URL}/oauth/v1/generate?grant_type=client_credentials`,
+    `${darajaBaseUrl()}/oauth/v1/generate?grant_type=client_credentials`,
     { headers: { Authorization: `Basic ${credentials}` } },
   );
-  const payload = await response.json();
+  const payload = await readDarajaPayload(response);
   if (!response.ok || typeof payload.access_token !== 'string') {
-    throw new Error(`Daraja OAuth failed: ${payload.errorMessage ?? response.statusText}`);
+    throw new Error(`Daraja OAuth was rejected (HTTP ${response.status}).`);
   }
   return payload.access_token;
 }
@@ -49,10 +65,10 @@ export async function startStkPush(input: {
   const shortCode = requiredEnv('DARAJA_SHORTCODE');
   const timestamp = nairobiTimestamp();
   const password = btoa(`${shortCode}${requiredEnv('DARAJA_PASSKEY')}${timestamp}`);
-  const secret = requiredEnv('DARAJA_CALLBACK_SECRET');
+  const secret = requiredEnv('DARAJA_CALLBACK_SECRET', 'CALLBACK_SECRET');
   const callbackUrl = `${requiredEnv('SUPABASE_URL')}/functions/v1/mpesa-callback/${encodeURIComponent(secret)}`;
   const accessToken = await getAccessToken();
-  const response = await fetch(`${DARAJA_BASE_URL}/mpesa/stkpush/v1/processrequest`, {
+  const response = await fetch(`${darajaBaseUrl()}/mpesa/stkpush/v1/processrequest`, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${accessToken}`,
@@ -72,13 +88,13 @@ export async function startStkPush(input: {
       TransactionDesc: `Mess order ${input.orderNo}`,
     }),
   });
-  const payload = await response.json();
+  const payload = await readDarajaPayload(response);
   if (
     !response.ok ||
     payload.ResponseCode !== '0' ||
     typeof payload.CheckoutRequestID !== 'string'
   ) {
-    throw new Error(`Daraja STK push failed: ${payload.errorMessage ?? payload.ResponseDescription ?? response.statusText}`);
+    throw new Error(`Daraja rejected the STK Push request (HTTP ${response.status}).`);
   }
 
   return {
@@ -100,7 +116,7 @@ export async function queryStkPush(checkoutRequestId: string): Promise<StkQueryR
   const timestamp = nairobiTimestamp();
   const password = btoa(`${shortCode}${requiredEnv('DARAJA_PASSKEY')}${timestamp}`);
   const accessToken = await getAccessToken();
-  const response = await fetch(`${DARAJA_BASE_URL}/mpesa/stkpushquery/v1/processquery`, {
+  const response = await fetch(`${darajaBaseUrl()}/mpesa/stkpushquery/v1/query`, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${accessToken}`,
@@ -113,9 +129,9 @@ export async function queryStkPush(checkoutRequestId: string): Promise<StkQueryR
       CheckoutRequestID: checkoutRequestId,
     }),
   });
-  const payload = await response.json();
+  const payload = await readDarajaPayload(response);
   if (!response.ok) {
-    throw new Error(`Daraja status query failed: ${payload.errorMessage ?? response.statusText}`);
+    throw new Error(`Daraja rejected the STK Query request (HTTP ${response.status}).`);
   }
 
   const resultCode = Number.isInteger(Number(payload.ResultCode))

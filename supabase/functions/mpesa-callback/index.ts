@@ -1,6 +1,7 @@
 import { checkPayment } from '../_shared/payment-status.ts';
 import { handleOptions, jsonResponse } from '../_shared/http.ts';
 import { createServiceClient } from '../_shared/supabase.ts';
+import { confirmPaid } from '../_shared/confirm-paid.ts';
 
 function constantTimeEqual(left: string, right: string): boolean {
   const encoder = new TextEncoder();
@@ -20,14 +21,21 @@ Deno.serve(async (request: Request) => {
   if (request.method !== 'POST') return jsonResponse({ error: 'Method not allowed.' }, 405);
 
   try {
-    const expectedSecret = Deno.env.get('DARAJA_CALLBACK_SECRET');
+    const expectedSecret = Deno.env.get('DARAJA_CALLBACK_SECRET') ?? Deno.env.get('CALLBACK_SECRET');
     const receivedSecret = new URL(request.url).pathname.split('/').filter(Boolean).at(-1) ?? '';
     if (!expectedSecret || !constantTimeEqual(receivedSecret, expectedSecret)) {
       return jsonResponse({ error: 'Not found.' }, 404);
     }
 
     const callback = await request.json() as {
-      Body?: { stkCallback?: { CheckoutRequestID?: string; ResultCode?: number; ResultDesc?: string } };
+      Body?: {
+        stkCallback?: {
+          CheckoutRequestID?: string;
+          ResultCode?: number;
+          ResultDesc?: string;
+          CallbackMetadata?: { Item?: Array<{ Name?: string; Value?: unknown }> };
+        };
+      };
     };
     const stkCallback = callback.Body?.stkCallback;
     const checkoutRequestId = stkCallback?.CheckoutRequestID;
@@ -55,13 +63,42 @@ Deno.serve(async (request: Request) => {
       .single();
     if (savedError) throw new Error(`Could not reload payment: ${savedError.message}`);
 
-    const checkedStatus = await checkPayment(supabase, savedPayment);
-    if (checkedStatus === 'pending' && stkCallback?.ResultCode === 1032) {
-      await supabase.from('payments').update({ status: 'CANCELLED' }).eq('id', payment.id);
-    } else if (checkedStatus === 'pending' && stkCallback?.ResultCode === 1037) {
-      await supabase.from('payments').update({ status: 'TIMEOUT' }).eq('id', payment.id);
+    if (stkCallback?.ResultCode === 0) {
+      const receiptValue = stkCallback.CallbackMetadata?.Item?.find(
+        (item) => item.Name === 'MpesaReceiptNumber'
+      )?.Value;
+      const receipt = typeof receiptValue === 'string' ? receiptValue : null;
+      if (receipt) {
+        await confirmPaid(supabase, {
+          paymentId: payment.id,
+          receipt,
+          resultCode: 0,
+          resultDescription: stkCallback.ResultDesc ?? 'Payment confirmed by M-Pesa.',
+        });
+        return jsonResponse({ ResultCode: 0, ResultDesc: 'Accepted' });
+      }
     }
 
+    if (stkCallback?.ResultCode !== undefined && stkCallback.ResultCode !== 0) {
+      const callbackStatus = stkCallback.ResultCode === 1032
+        ? 'CANCELLED'
+        : stkCallback.ResultCode === 1037
+          ? 'TIMEOUT'
+          : 'FAILED';
+      const { error: updateError } = await supabase
+        .from('payments')
+        .update({
+          status: callbackStatus,
+          result_code: stkCallback.ResultCode,
+          result_desc: stkCallback.ResultDesc ?? 'M-Pesa payment was not completed.',
+        })
+        .eq('id', payment.id)
+        .neq('status', 'SUCCESS');
+      if (updateError) throw new Error(`Could not record payment callback: ${updateError.message}`);
+      return jsonResponse({ ResultCode: 0, ResultDesc: 'Accepted' });
+    }
+
+    await checkPayment(supabase, savedPayment);
     return jsonResponse({ ResultCode: 0, ResultDesc: 'Accepted' });
   } catch (error) {
     console.error('mpesa-callback failed:', error);

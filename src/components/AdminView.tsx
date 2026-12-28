@@ -52,6 +52,13 @@ import { StaffPanel } from './admin/StaffPanel';
 
 interface AdminViewProps {
   adminName: string;
+  dailySummary: {
+    paid_orders: number;
+    sales_kes: number;
+    late_paid_waiting: number;
+  } | null;
+  dailySummaryLoading: boolean;
+  dailySummaryError: string | null;
   menu: MenuItem[];
   categories: Category[];
   orders: Order[];
@@ -71,6 +78,7 @@ interface AdminViewProps {
       Pick<MenuItem, 'name' | 'category' | 'description' | 'price' | 'initialStock' | 'isAvailable' | 'imageUrl'>
     >
   ) => void;
+  onToggleSoldOut: (itemId: string) => Promise<void>;
   onDeleteMenuItem: (itemId: string) => void;
   onAddCategory: (name: string) => void;
   onUpdateCategory: (id: string, updates: Partial<Pick<Category, 'name' | 'isActive'>>) => void;
@@ -241,6 +249,8 @@ export function AdminView(props: AdminViewProps) {
   const [newCategoryName, setNewCategoryName] = useState('');
   const [editingCatId, setEditingCatId] = useState<string | null>(null);
   const [editingCatName, setEditingCatName] = useState('');
+  const [soldOutBusyId, setSoldOutBusyId] = useState<string | null>(null);
+  const [soldOutError, setSoldOutError] = useState<string | null>(null);
 
   // Orders, Payments & Delete Confirm state
   const [orderStatusFilter, setOrderStatusFilter] = useState<'All' | OrderStatus>('All');
@@ -390,6 +400,18 @@ export function AdminView(props: AdminViewProps) {
       props.onUpdatePaymentStatus(confirmDelete.id, 'Refunded', restoreStock);
     }
     setConfirmDelete(null);
+  };
+
+  const handleToggleSoldOut = async (itemId: string) => {
+    setSoldOutBusyId(itemId);
+    setSoldOutError(null);
+    try {
+      await props.onToggleSoldOut(itemId);
+    } catch (error) {
+      setSoldOutError(error instanceof Error ? error.message : 'Could not update sold-out status.');
+    } finally {
+      setSoldOutBusyId(null);
+    }
   };
 
   const totalOrdersForBar = Math.max(1, orders.length);
@@ -565,9 +587,30 @@ export function AdminView(props: AdminViewProps) {
             <div className="space-y-6">
               <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
                 {[
-                  { label: 'Revenue', value: formatCurrency(stats.revenue), target: 'payments' as AdminSectionId, accent: false },
-                  { label: 'Orders', value: String(orders.length), target: 'orders' as AdminSectionId, accent: false },
-                  { label: 'Meals Sold', value: String(stats.mealsSold), target: 'reports' as AdminSectionId, accent: false },
+                  {
+                    label: 'Paid Orders',
+                    value: props.dailySummaryLoading
+                      ? 'Loading…'
+                      : String(props.dailySummary?.paid_orders ?? 0),
+                    target: 'orders' as AdminSectionId,
+                    accent: false,
+                  },
+                  {
+                    label: 'Sales KES',
+                    value: props.dailySummaryLoading
+                      ? 'Loading…'
+                      : formatCurrency(props.dailySummary?.sales_kes ?? 0),
+                    target: 'payments' as AdminSectionId,
+                    accent: false,
+                  },
+                  {
+                    label: 'Late Payments',
+                    value: props.dailySummaryLoading
+                      ? 'Loading…'
+                      : String(props.dailySummary?.late_paid_waiting ?? 0),
+                    target: 'orders' as AdminSectionId,
+                    accent: (props.dailySummary?.late_paid_waiting ?? 0) > 0,
+                  },
                   {
                     label: 'Low Stock',
                     value: stats.lowStock > 0 ? `${stats.lowStock} items` : 'All OK',
@@ -592,6 +635,11 @@ export function AdminView(props: AdminViewProps) {
                   </button>
                 ))}
               </section>
+              {props.dailySummaryError && (
+                <p role="alert" className="text-sm text-[#B43E32]">
+                  Could not load the daily summary: {props.dailySummaryError}
+                </p>
+              )}
 
               <section className="bg-white rounded-xl border border-[#DCE8E0] p-6 space-y-5">
                 <div className="flex items-center justify-between gap-3">
@@ -669,6 +717,11 @@ export function AdminView(props: AdminViewProps) {
                   <p className="p-10 text-center text-sm text-[#64756B]">No orders yet.</p>
                 ) : (
                   <div className="overflow-x-auto">
+                    {soldOutError && (
+                      <p role="alert" className="px-5 py-3 text-sm text-[#B43E32]">
+                        {soldOutError}
+                      </p>
+                    )}
                     <table className="w-full text-sm text-left">
                       <thead className="bg-[#F6F9F7] text-xs font-medium text-[#64756B] border-b border-[#EBF6EF]">
                         <tr>
@@ -893,7 +946,6 @@ export function AdminView(props: AdminViewProps) {
                       ) : (
                         filteredMenu.map((item) => {
                           const remaining = Math.max(0, item.initialStock - item.soldCount);
-                          const available = item.isAvailable ?? true;
                           return (
                             <tr key={item.id} className="hover:bg-[#FAFDFB]">
                               <td className="px-5 py-3">
@@ -927,14 +979,17 @@ export function AdminView(props: AdminViewProps) {
                               <td className="px-4 py-3 whitespace-nowrap">
                                 <button
                                   type="button"
-                                  onClick={() =>
-                                    props.onUpdateMenuItem(item.id, { isAvailable: !available })
-                                  }
+                                  disabled={soldOutBusyId === item.id}
+                                  onClick={() => void handleToggleSoldOut(item.id)}
                                   className={`text-xs font-semibold cursor-pointer hover:underline ${
-                                    available ? 'text-[#188043]' : 'text-[#B43E32]'
+                                    item.soldOut ? 'text-[#B43E32]' : 'text-[#188043]'
                                   }`}
                                 >
-                                  {available ? 'Available' : 'Hidden'}
+                                  {soldOutBusyId === item.id
+                                    ? 'Updating…'
+                                    : item.soldOut
+                                      ? 'Sold Out'
+                                      : 'Available — mark sold out'}
                                 </button>
                               </td>
                               <td className="px-5 py-3 text-right whitespace-nowrap space-x-3">

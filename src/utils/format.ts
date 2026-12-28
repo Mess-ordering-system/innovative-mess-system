@@ -8,6 +8,8 @@ export function normalizeMpesaPhone(input: string): string | null {
 
   if (/^0[17]\d{8}$/.test(digits)) {
     national = `254${digits.slice(1)}`;
+  } else if (/^[17]\d{8}$/.test(digits)) {
+    national = `254${digits}`;
   } else if (/^254[17]\d{8}$/.test(digits)) {
     national = digits;
   }

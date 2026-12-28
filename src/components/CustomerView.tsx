@@ -84,6 +84,12 @@ export function CustomerView({
     [trayLines]
   );
   const totalCount = trayLines.reduce((sum, line) => sum + line.quantity, 0);
+  const normalizedPhone = normalizeMpesaPhone(mpesaPhone);
+  const checkoutHelper = !customerName.trim()
+    ? 'Enter your name to continue.'
+    : !normalizedPhone
+      ? 'Enter a valid M-Pesa phone number like 0712345678 or 254708374149.'
+      : null;
 
   const handleStartPayment = async () => {
     if (!customerName.trim()) {
@@ -479,7 +485,10 @@ export function CustomerView({
                   type="text"
                   required
                   value={customerName}
-                  onChange={(e) => setCustomerName(e.target.value)}
+                  onChange={(e) => {
+                    setCustomerName(e.target.value);
+                    setOrderError(null);
+                  }}
                   placeholder="e.g. Faith"
                   maxLength={40}
                   className="w-full px-3.5 py-2.5 text-sm bg-[#FAFDFB] border border-[#D2E4D9] rounded-lg text-[#1B2720] placeholder:text-[#7F8F85] focus:outline-none focus:bg-white focus:border-[#1E964F] transition-colors"
@@ -495,13 +504,22 @@ export function CustomerView({
                   type="tel"
                   required
                   value={mpesaPhone}
-                  onChange={(e) => setMpesaPhone(e.target.value)}
-                  placeholder="0712345678 or 254712345678"
-                  maxLength={13}
+                  onChange={(e) => {
+                    setMpesaPhone(e.target.value);
+                    setOrderError(null);
+                  }}
+                  placeholder="0712345678 or 254708374149"
+                  maxLength={16}
                   inputMode="numeric"
                   className="w-full px-3.5 py-2.5 text-sm bg-[#FAFDFB] border border-[#D2E4D9] rounded-lg text-[#1B2720] placeholder:text-[#7F8F85] focus:outline-none focus:bg-white focus:border-[#1E964F] transition-colors"
                 />
               </div>
+
+              {checkoutHelper && (
+                <p className="text-xs text-[#64756B]" role="status">
+                  {checkoutHelper}
+                </p>
+              )}
 
               {orderError && (
                 <p className="text-xs font-medium text-[#B43E32] bg-[#FCF3F2] border border-[#F0D5D2] rounded-lg px-3.5 py-2.5">
@@ -525,7 +543,7 @@ export function CustomerView({
                   disabled={
                     submitting ||
                     !customerName.trim() ||
-                    !/^2547\d{8}$/.test(mpesaPhone.trim())
+                    !normalizedPhone
                   }
                   className="flex-1 min-h-[44px] px-4 py-2 text-sm font-semibold text-white bg-[#1E964F] hover:bg-[#146B38] disabled:opacity-50 disabled:cursor-not-allowed rounded-lg shadow-[0_1px_2px_rgba(20,74,42,0.12)] transition-colors cursor-pointer tabular-nums"
                 >

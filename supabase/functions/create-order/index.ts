@@ -100,12 +100,25 @@ Deno.serve(async (request: Request) => {
         paymentStatus: 'INITIATED',
       });
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Daraja could not start the payment prompt.';
+      const errorMessage = error instanceof Error ? error.message : 'Unknown Daraja error.';
+      const missingSecret = errorMessage.match(/Missing required secret: ([A-Z_]+)/)?.[1];
+      const safeMessage = missingSecret
+        ? `Payment service is not configured: set the ${missingSecret} Edge Function secret.`
+        : errorMessage.includes('DARAJA_ENV')
+          ? errorMessage
+          : errorMessage.includes('Daraja rejected') || errorMessage.includes('Daraja OAuth')
+            ? `Safaricom rejected the M-Pesa request. Check the ${Deno.env.get('DARAJA_ENV') ?? 'sandbox'} credentials and shortcode.`
+            : 'Could not start the M-Pesa prompt. Please try again.';
       const { error: updateError } = await supabase
         .from('payments')
-        .update({ status: 'FAILED', result_desc: message })
+        .update({ status: 'FAILED', result_desc: safeMessage })
         .eq('id', paymentId);
-      if (updateError) console.error('Could not record failed STK push:', updateError.message);
+      if (updateError) {
+        console.error('Could not record failed STK push:', updateError.message);
+      }
+      console.error('STK Push attempt failed:', {
+        category: missingSecret ? 'missing-secret' : errorMessage.includes('Daraja rejected') ? 'safaricom-rejected' : 'request-failed',
+      });
 
       return jsonResponse({
         orderId,
@@ -113,7 +126,8 @@ Deno.serve(async (request: Request) => {
         expiresAt: prepared.expires_at,
         promptCreatedAt: prepared.prompt_created_at,
         paymentStatus: 'FAILED',
-        message: 'We could not start the M-Pesa prompt. You can resend it while the order is open.',
+        error: safeMessage,
+        message: safeMessage,
       });
     }
   } catch (error) {

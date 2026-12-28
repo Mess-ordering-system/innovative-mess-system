@@ -12,7 +12,7 @@ Deno.serve(async (request: Request) => {
     }
     const supabase = createServiceClient();
     const { data, error } = await supabase.rpc('expire_pending_orders', {
-      p_grace_seconds: 30,
+      p_grace_seconds: 0,
     });
     if (error) throw new Error(`Could not expire orders: ${error.message}`);
     return jsonResponse({ expired: data });
