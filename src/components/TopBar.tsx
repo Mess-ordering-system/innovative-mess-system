@@ -1,10 +1,12 @@
-import { LogIn } from 'lucide-react';
+import { LogIn, LogOut } from 'lucide-react';
 import { formatCurrency } from '../utils/format';
 
 export type StationView = 'customer' | 'kitchen' | 'counter';
 
 interface TopBarProps {
   onSignIn: () => void;
+  customerName: string | null;
+  onSignOut: () => void;
   trayCount: number;
   trayTotal: number;
   onPrimaryAction: () => void;
@@ -12,6 +14,8 @@ interface TopBarProps {
 
 export function TopBar({
   onSignIn,
+  customerName,
+  onSignOut,
   trayCount,
   trayTotal,
   onPrimaryAction,
@@ -27,14 +31,33 @@ export function TopBar({
           Innovative Mess
         </a>
         <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={onSignIn}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-sm font-semibold text-[#188043] bg-[#EBF6EF] hover:bg-[#D7ECE0] border border-[#C6E2D1] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
-          >
-            <LogIn className="w-4 h-4" aria-hidden="true" />
-            <span>Sign In</span>
-          </button>
+          {customerName ? (
+            <div className="inline-flex items-center gap-2">
+              <span
+                title={customerName}
+                className="inline text-xs sm:text-sm font-medium text-[#4A5B51] max-w-[72px] sm:max-w-36 truncate"
+              >
+                {customerName}
+              </span>
+              <button
+                type="button"
+                onClick={onSignOut}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-sm font-semibold text-[#188043] bg-[#EBF6EF] hover:bg-[#D7ECE0] border border-[#C6E2D1] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <LogOut className="w-4 h-4" aria-hidden="true" />
+                <span>Sign Out</span>
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={onSignIn}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-sm font-semibold text-[#188043] bg-[#EBF6EF] hover:bg-[#D7ECE0] border border-[#C6E2D1] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <LogIn className="w-4 h-4" aria-hidden="true" />
+              <span>Sign In</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onPrimaryAction}
