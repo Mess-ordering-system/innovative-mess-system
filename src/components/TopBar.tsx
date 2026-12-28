@@ -9,6 +9,7 @@ interface TopBarProps {
   trayTotal: number;
   onOpenTray: () => void;
   session: AuthSession | null;
+  hasEverSignedIn?: boolean;
   onOpenLogin: () => void;
   onNavigatePortal: (view: AppView) => void;
   onSignOut: () => void;
@@ -21,6 +22,7 @@ export function TopBar({
   trayTotal,
   onOpenTray,
   session,
+  hasEverSignedIn = false,
   onOpenLogin,
   onNavigatePortal,
   onSignOut,
@@ -182,7 +184,7 @@ export function TopBar({
               className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-sm font-semibold text-[#188043] bg-[#EBF6EF] hover:bg-[#D7ECE0] border border-[#C6E2D1] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
             >
               <LogIn className="w-4 h-4" aria-hidden="true" />
-              <span>Login</span>
+              <span>{hasEverSignedIn ? 'Log In' : 'Sign In'}</span>
             </button>
           )}
 

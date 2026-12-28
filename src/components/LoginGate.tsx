@@ -1,83 +1,55 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import {
   CheckCircle2,
-  ChefHat,
   Eye,
   EyeOff,
-  GraduationCap,
   Loader2,
+  LogIn,
   ShieldCheck,
+  UserPlus,
   X,
 } from 'lucide-react';
-import type { AppUserRole, AuthSession } from '../types';
+import type { AuthSession } from '../types';
 import { Modal } from './Modal';
 
-type AuthMode = 'signin' | 'signup' | 'forgot';
+type AuthMode = 'signin' | 'signup' | 'forgot' | 'setup-admin';
 
 interface AuthPanelContentProps {
-  initialRole: AppUserRole;
-  lockRoleTab?: boolean;
   currentSession: AuthSession | null;
+  hasEverSignedIn: boolean;
   accessDeniedMessage?: string | null;
   authError: string | null;
-  onSignIn: (payload: { name: string; email: string; role: AppUserRole }) => void;
-  onGoToStudentMenu: () => void;
+  primaryAdminEmail?: string | null;
+  adminNeedsSetup: boolean;
+  onSignIn: (payload: { email: string; password: string }) => Promise<string | null>;
+  onSignUp: (payload: {
+    name: string;
+    email: string;
+    password: string;
+  }) => Promise<string | null>;
+  onClaimPrimaryAdmin: (password: string) => Promise<string | null>;
+  onGoToPublicMenu: () => void;
   onSignOut: () => void;
   onClose?: () => void;
 }
 
-const ROLE_META: Record<
-  AppUserRole,
-  {
-    label: string;
-    title: string;
-    signupTitle: string;
-    subtitle: string;
-    emailPlaceholder: string;
-    icon: typeof ShieldCheck;
-  }
-> = {
-  student: {
-    label: 'Student',
-    title: 'Student Sign In',
-    signupTitle: 'Create Student Account',
-    subtitle: 'Access your orders, receipts, and live pickup status.',
-    emailPlaceholder: 'student@mess.ac.ke',
-    icon: GraduationCap,
-  },
-  staff: {
-    label: 'Staff',
-    title: 'Kitchen Staff Sign In',
-    signupTitle: 'Request Staff Account',
-    subtitle: 'Receive tickets, prepare meals, and mark orders ready.',
-    emailPlaceholder: 'staff@mess.ac.ke',
-    icon: ChefHat,
-  },
-  admin: {
-    label: 'Admin',
-    title: 'Admin Console Sign In',
-    signupTitle: 'Create Admin Account',
-    subtitle: 'Manage menus, staff, payments, inventory, and reports.',
-    emailPlaceholder: 'admin@mess.ac.ke',
-    icon: ShieldCheck,
-  },
-};
-
 function AuthCardContent({
-  initialRole,
-  lockRoleTab = false,
   currentSession,
+  hasEverSignedIn,
   accessDeniedMessage,
   authError,
+  primaryAdminEmail,
+  adminNeedsSetup,
   onSignIn,
-  onGoToStudentMenu,
+  onSignUp,
+  onClaimPrimaryAdmin,
+  onGoToPublicMenu,
   onSignOut,
   onClose,
 }: AuthPanelContentProps) {
   const [mode, setMode] = useState<AuthMode>('signin');
-  const [selectedRole, setSelectedRole] = useState<AppUserRole>(initialRole);
-  const [email, setEmail] = useState('');
   const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -85,13 +57,9 @@ function AuthCardContent({
   const [localError, setLocalError] = useState<string | null>(null);
   const [resetSent, setResetSent] = useState(false);
 
-  useEffect(() => {
-    setSelectedRole(initialRole);
-  }, [initialRole]);
-
-  const meta = ROLE_META[selectedRole];
-  const Icon = meta.icon;
-  const shownError = accessDeniedMessage || authError || localError;
+  const authLabel = hasEverSignedIn ? 'Log In' : 'Sign In';
+  const authProgressLabel = hasEverSignedIn ? 'Logging in...' : 'Signing in...';
+  const shownError = accessDeniedMessage || localError || authError;
 
   const switchMode = (next: AuthMode) => {
     setMode(next);
@@ -99,16 +67,22 @@ function AuthCardContent({
     setResetSent(false);
     setPassword('');
     setConfirmPassword('');
+    if (next === 'setup-admin' && primaryAdminEmail) {
+      setEmail(primaryAdminEmail);
+    }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (submitting) return;
 
     const cleanEmail = email.trim().toLowerCase();
-    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-      setLocalError('Please enter a valid email address.');
-      return;
+
+    if (mode !== 'setup-admin') {
+      if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        setLocalError('Please enter a valid email address.');
+        return;
+      }
     }
 
     if (mode === 'forgot') {
@@ -117,7 +91,7 @@ function AuthCardContent({
       window.setTimeout(() => {
         setSubmitting(false);
         setResetSent(true);
-      }, 450);
+      }, 300);
       return;
     }
 
@@ -135,104 +109,96 @@ function AuthCardContent({
         setLocalError('Passwords do not match.');
         return;
       }
+      setSubmitting(true);
+      setLocalError(null);
+      const err = await onSignUp({
+        name: name.trim(),
+        email: cleanEmail,
+        password,
+      });
+      setSubmitting(false);
+      if (err) setLocalError(err);
+      return;
     }
 
-    const cleanName = name.trim() || cleanEmail.split('@')[0] || meta.label;
+    if (mode === 'setup-admin') {
+      if (password !== confirmPassword) {
+        setLocalError('Passwords do not match.');
+        return;
+      }
+      setSubmitting(true);
+      setLocalError(null);
+      const err = await onClaimPrimaryAdmin(password);
+      setSubmitting(false);
+      if (err) setLocalError(err);
+      return;
+    }
+
     setSubmitting(true);
     setLocalError(null);
-
-    // Frontend UI preview transition — swap with Supabase Auth call when connected
-    window.setTimeout(() => {
-      setSubmitting(false);
-      onSignIn({ name: cleanName, email: cleanEmail, role: selectedRole });
-    }, 350);
+    const err = await onSignIn({ email: cleanEmail, password });
+    setSubmitting(false);
+    if (err) setLocalError(err);
   };
+
+  const HeaderIcon =
+    mode === 'signup' ? UserPlus : mode === 'setup-admin' ? ShieldCheck : LogIn;
 
   const heading =
     mode === 'forgot'
       ? 'Reset Password'
       : mode === 'signup'
-        ? meta.signupTitle
-        : meta.title;
-
-  const subtitle =
-    mode === 'forgot'
-      ? 'Enter your account email and we will prepare a reset link.'
-      : meta.subtitle;
+        ? 'Sign Up'
+        : mode === 'setup-admin'
+          ? 'Set Admin Password'
+          : authLabel;
 
   return (
-    <div className="bg-white rounded-xl shadow-[0_20px_50px_-15px_rgba(20,74,42,0.28)] overflow-hidden w-full border border-[#DCE8E0]">
-      <div className="bg-[#13261C] px-6 py-6 text-white relative">
+    <div className="bg-white rounded-xl shadow-[0_20px_50px_-15px_rgba(20,74,42,0.22)] overflow-hidden w-full border border-[#DCE8E0]">
+      <div className="px-6 pt-6 pb-4 flex items-center justify-between border-b border-[#EBF6EF]">
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-lg bg-[#188043] flex items-center justify-center shrink-0">
+            <HeaderIcon className="w-5 h-5 text-white" aria-hidden="true" />
+          </div>
+          <h1 className="font-display text-lg font-semibold text-[#1B2720] leading-tight">
+            {heading}
+          </h1>
+        </div>
         {onClose && (
           <button
             type="button"
-            aria-label="Close login dialog"
+            aria-label="Close dialog"
             onClick={onClose}
-            className="absolute right-4 top-4 w-9 h-9 rounded-lg flex items-center justify-center text-[#9DC5AD] hover:text-white hover:bg-white/10 cursor-pointer"
+            className="w-9 h-9 rounded-lg flex items-center justify-center text-[#64756B] hover:text-[#1B2720] hover:bg-[#F3F7F4] cursor-pointer"
           >
             <X className="w-4 h-4" aria-hidden="true" />
           </button>
         )}
-        <div className="w-11 h-11 rounded-xl bg-[#1E964F] flex items-center justify-center mb-3">
-          <Icon className="w-5 h-5 text-white" aria-hidden="true" />
-        </div>
-        <h1 className="font-display text-xl font-semibold leading-tight">{heading}</h1>
-        <p className="text-xs text-[#B7D5C3] mt-1.5 leading-relaxed">{subtitle}</p>
       </div>
 
       <div className="p-6 space-y-4">
-        {!lockRoleTab && mode !== 'forgot' && (
-          <div>
-            <p className="text-xs font-medium text-[#4A5B51] mb-2">Select portal</p>
-            <div className="grid grid-cols-3 gap-2">
-              {(['student', 'staff', 'admin'] as AppUserRole[]).map((role) => {
-                const active = selectedRole === role;
-                const TabIcon = ROLE_META[role].icon;
-                return (
-                  <button
-                    key={role}
-                    type="button"
-                    onClick={() => {
-                      setSelectedRole(role);
-                      setLocalError(null);
-                    }}
-                    className={`flex flex-col items-center justify-center gap-1 py-2.5 px-2 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
-                      active
-                        ? 'bg-[#EBF6EF] border-[#1E964F] text-[#146B38]'
-                        : 'bg-[#FAFDFB] border-[#DCE8E0] text-[#4A5B51] hover:bg-[#F1F7F3]'
-                    }`}
-                  >
-                    <TabIcon className="w-4 h-4" aria-hidden="true" />
-                    <span>{ROLE_META[role].label}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
         {shownError && (
           <div
             role="alert"
-            className="text-xs font-medium text-[#B43E32] bg-[#FCF3F2] border border-[#F0D5D2] rounded-lg px-3.5 py-3 leading-relaxed"
+            className="text-xs font-medium text-[#B43E32] bg-[#FCF3F2] border border-[#F0D5D2] rounded-lg px-3.5 py-2.5 leading-relaxed"
           >
             {shownError}
           </div>
         )}
 
         {currentSession && accessDeniedMessage ? (
-          <div className="space-y-2.5">
+          <div className="space-y-3">
             <p className="text-xs text-[#4A5B51] bg-[#F6F9F7] border border-[#DCE8E0] rounded-lg px-3.5 py-2.5">
-              Signed in as <span className="font-semibold text-[#1B2720]">{currentSession.email}</span> (role:{' '}
+              Signed in as <span className="font-semibold text-[#1B2720]">{currentSession.email}</span> (
               <span className="font-semibold capitalize">{currentSession.role}</span>).
             </p>
             <div className="flex items-center gap-2.5">
               <button
                 type="button"
-                onClick={onGoToStudentMenu}
+                onClick={onGoToPublicMenu}
                 className="flex-1 min-h-[42px] px-4 py-2 text-sm font-medium text-[#1B2720] bg-[#EBF6EF] hover:bg-[#D7ECE0] rounded-lg cursor-pointer"
               >
-                Public Menu
+                Menu
               </button>
               <button
                 type="button"
@@ -245,26 +211,23 @@ function AuthCardContent({
           </div>
         ) : mode === 'forgot' && resetSent ? (
           <div className="space-y-4 text-center py-2">
-            <div className="w-12 h-12 rounded-full bg-[#EBF6EF] text-[#188043] flex items-center justify-center mx-auto">
-              <CheckCircle2 className="w-6 h-6" aria-hidden="true" />
+            <div className="w-11 h-11 rounded-full bg-[#EBF6EF] text-[#188043] flex items-center justify-center mx-auto">
+              <CheckCircle2 className="w-5 h-5" aria-hidden="true" />
             </div>
-            <div className="space-y-1">
-              <p className="text-sm font-semibold text-[#1B2720]">Reset request previewed</p>
-              <p className="text-xs text-[#64756B] leading-relaxed">
-                Once Supabase Auth is connected, a password reset link will be sent to{' '}
-                <span className="font-medium text-[#1B2720]">{email.trim().toLowerCase()}</span>.
-              </p>
-            </div>
+            <p className="text-xs text-[#4A5B51] leading-relaxed">
+              Contact an administrator to reset the password for{' '}
+              <span className="font-medium text-[#1B2720]">{email.trim().toLowerCase()}</span>.
+            </p>
             <button
               type="button"
               onClick={() => switchMode('signin')}
               className="w-full min-h-[42px] px-4 py-2 text-sm font-semibold text-white bg-[#188043] hover:bg-[#146B38] rounded-lg cursor-pointer"
             >
-              Back to Sign In
+              Back to {authLabel}
             </button>
           </div>
         ) : (
-          <form onSubmit={handleSubmit} className="space-y-3.5">
+          <form onSubmit={handleSubmit} className="space-y-4">
             {mode === 'signup' && (
               <div>
                 <label htmlFor="auth-name" className="block text-xs font-medium text-[#4A5B51] mb-1.5">
@@ -274,14 +237,15 @@ function AuthCardContent({
                   id="auth-name"
                   type="text"
                   required
-                  maxLength={50}
+                  autoFocus
+                  maxLength={60}
+                  autoComplete="name"
                   value={name}
                   onChange={(e) => {
                     setName(e.target.value);
                     setLocalError(null);
                   }}
-                  placeholder="e.g. Faith Jepkurui"
-                  className="w-full px-3.5 py-2.5 text-sm bg-[#FAFDFB] border border-[#D2E4D9] rounded-lg text-[#1B2720] focus:outline-none focus:bg-white focus:border-[#1E964F]"
+                  className="w-full px-3.5 py-2.5 text-sm bg-[#FAFDFB] border border-[#D2E4D9] rounded-lg text-[#1B2720] focus:outline-none focus:bg-white focus:border-[#1E964F] focus:ring-2 focus:ring-[#1E964F]/15"
                 />
               </div>
             )}
@@ -294,15 +258,17 @@ function AuthCardContent({
                 id="auth-email"
                 type="email"
                 required
-                autoFocus
+                readOnly={mode === 'setup-admin'}
+                autoFocus={mode === 'signin' || mode === 'forgot'}
                 autoComplete="email"
-                value={email}
+                value={mode === 'setup-admin' ? primaryAdminEmail ?? '' : email}
                 onChange={(e) => {
                   setEmail(e.target.value);
                   setLocalError(null);
                 }}
-                placeholder={meta.emailPlaceholder}
-                className="w-full px-3.5 py-2.5 text-sm bg-[#FAFDFB] border border-[#D2E4D9] rounded-lg text-[#1B2720] focus:outline-none focus:bg-white focus:border-[#1E964F]"
+                className={`w-full px-3.5 py-2.5 text-sm border border-[#D2E4D9] rounded-lg text-[#1B2720] focus:outline-none focus:border-[#1E964F] focus:ring-2 focus:ring-[#1E964F]/15 ${
+                  mode === 'setup-admin' ? 'bg-[#F1F6F3] text-[#4A5B51]' : 'bg-[#FAFDFB] focus:bg-white'
+                }`}
               />
             </div>
 
@@ -328,20 +294,22 @@ function AuthCardContent({
                     type={showPassword ? 'text' : 'password'}
                     required
                     minLength={6}
-                    autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
+                    autoFocus={mode === 'setup-admin'}
+                    autoComplete={
+                      mode === 'signup' || mode === 'setup-admin' ? 'new-password' : 'current-password'
+                    }
                     value={password}
                     onChange={(e) => {
                       setPassword(e.target.value);
                       setLocalError(null);
                     }}
-                    placeholder="At least 6 characters"
-                    className="w-full pl-3.5 pr-11 py-2.5 text-sm bg-[#FAFDFB] border border-[#D2E4D9] rounded-lg text-[#1B2720] focus:outline-none focus:bg-white focus:border-[#1E964F]"
+                    className="w-full pl-3.5 pr-11 py-2.5 text-sm bg-[#FAFDFB] border border-[#D2E4D9] rounded-lg text-[#1B2720] focus:outline-none focus:bg-white focus:border-[#1E964F] focus:ring-2 focus:ring-[#1E964F]/15"
                   />
                   <button
                     type="button"
                     aria-label={showPassword ? 'Hide password' : 'Show password'}
                     onClick={() => setShowPassword((prev) => !prev)}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 w-8 h-8 flex items-center justify-center rounded-md text-[#64756B] hover:text-[#1B2720] cursor-pointer"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 flex items-center justify-center rounded-md text-[#64756B] hover:text-[#1B2720] cursor-pointer"
                   >
                     {showPassword ? (
                       <EyeOff className="w-4 h-4" aria-hidden="true" />
@@ -353,9 +321,12 @@ function AuthCardContent({
               </div>
             )}
 
-            {mode === 'signup' && (
+            {(mode === 'signup' || mode === 'setup-admin') && (
               <div>
-                <label htmlFor="auth-confirm-password" className="block text-xs font-medium text-[#4A5B51] mb-1.5">
+                <label
+                  htmlFor="auth-confirm-password"
+                  className="block text-xs font-medium text-[#4A5B51] mb-1.5"
+                >
                   Confirm Password
                 </label>
                 <input
@@ -369,8 +340,7 @@ function AuthCardContent({
                     setConfirmPassword(e.target.value);
                     setLocalError(null);
                   }}
-                  placeholder="Re-enter password"
-                  className="w-full px-3.5 py-2.5 text-sm bg-[#FAFDFB] border border-[#D2E4D9] rounded-lg text-[#1B2720] focus:outline-none focus:bg-white focus:border-[#1E964F]"
+                  className="w-full px-3.5 py-2.5 text-sm bg-[#FAFDFB] border border-[#D2E4D9] rounded-lg text-[#1B2720] focus:outline-none focus:bg-white focus:border-[#1E964F] focus:ring-2 focus:ring-[#1E964F]/15"
                 />
               </div>
             )}
@@ -384,48 +354,50 @@ function AuthCardContent({
               <span>
                 {submitting
                   ? mode === 'forgot'
-                    ? 'Sending...'
+                    ? 'Submitting...'
                     : mode === 'signup'
-                      ? 'Creating account...'
-                      : 'Signing in...'
+                      ? 'Signing up...'
+                      : mode === 'setup-admin'
+                        ? 'Saving...'
+                        : authProgressLabel
                   : mode === 'forgot'
-                    ? 'Send Reset Link'
+                    ? 'Continue'
                     : mode === 'signup'
-                      ? `Create ${meta.label} Account`
-                      : `Sign in to ${meta.label} Portal`}
+                      ? 'Sign Up'
+                      : mode === 'setup-admin'
+                        ? 'Save Password'
+                        : authLabel}
               </span>
             </button>
 
-            <p className="text-[11px] text-[#64756B] text-center leading-relaxed">
-              UI preview — ready to connect to Supabase Authentication on the backend.
-            </p>
-
-            <div className="pt-2 border-t border-[#EBF6EF] flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="pt-1 flex flex-col items-center gap-2 text-xs">
               {mode === 'signin' ? (
                 <button
                   type="button"
                   onClick={() => switchMode('signup')}
                   className="font-medium text-[#188043] hover:underline cursor-pointer"
                 >
-                  Create an account
+                  Sign Up
                 </button>
               ) : (
                 <button
                   type="button"
                   onClick={() => switchMode('signin')}
-                  className="font-medium text-[#188043] hover:underline cursor-pointer"
+                  className="font-medium text-[#4A5B51] hover:text-[#1B2720] cursor-pointer"
                 >
-                  Back to sign in
+                  Back to {authLabel}
                 </button>
               )}
 
-              <button
-                type="button"
-                onClick={onGoToStudentMenu}
-                className="font-medium text-[#64756B] hover:text-[#1B2720] cursor-pointer"
-              >
-                Public menu
-              </button>
+              {mode === 'signin' && adminNeedsSetup && primaryAdminEmail && (
+                <button
+                  type="button"
+                  onClick={() => switchMode('setup-admin')}
+                  className="text-[#64756B] hover:text-[#188043] cursor-pointer"
+                >
+                  Set initial admin password
+                </button>
+              )}
             </div>
           </form>
         )}
@@ -435,34 +407,49 @@ function AuthCardContent({
 }
 
 interface LoginGateProps {
-  role: AppUserRole;
   currentSession: AuthSession | null;
+  hasEverSignedIn: boolean;
   accessDeniedMessage?: string | null;
   authError: string | null;
-  onSignIn: (payload: { name: string; email: string; role: AppUserRole }) => void;
+  primaryAdminEmail?: string | null;
+  adminNeedsSetup: boolean;
+  onSignIn: (payload: { email: string; password: string }) => Promise<string | null>;
+  onSignUp: (payload: {
+    name: string;
+    email: string;
+    password: string;
+  }) => Promise<string | null>;
+  onClaimPrimaryAdmin: (password: string) => Promise<string | null>;
   onCancel: () => void;
   onSignOut: () => void;
 }
 
 export function LoginGate({
-  role,
   currentSession,
+  hasEverSignedIn,
   accessDeniedMessage,
   authError,
+  primaryAdminEmail,
+  adminNeedsSetup,
   onSignIn,
+  onSignUp,
+  onClaimPrimaryAdmin,
   onCancel,
   onSignOut,
 }: LoginGateProps) {
   return (
-    <section className="max-w-md mx-auto my-12 px-4 flex justify-center">
+    <section className="max-w-[400px] mx-auto my-14 px-4 flex justify-center">
       <AuthCardContent
-        initialRole={role}
-        lockRoleTab
         currentSession={currentSession}
+        hasEverSignedIn={hasEverSignedIn}
         accessDeniedMessage={accessDeniedMessage}
         authError={authError}
+        primaryAdminEmail={primaryAdminEmail}
+        adminNeedsSetup={adminNeedsSetup}
         onSignIn={onSignIn}
-        onGoToStudentMenu={onCancel}
+        onSignUp={onSignUp}
+        onClaimPrimaryAdmin={onClaimPrimaryAdmin}
+        onGoToPublicMenu={onCancel}
         onSignOut={onSignOut}
       />
     </section>
@@ -472,8 +459,17 @@ export function LoginGate({
 interface LoginModalProps {
   open: boolean;
   currentSession: AuthSession | null;
+  hasEverSignedIn: boolean;
   authError: string | null;
-  onSignIn: (payload: { name: string; email: string; role: AppUserRole }) => void;
+  primaryAdminEmail?: string | null;
+  adminNeedsSetup: boolean;
+  onSignIn: (payload: { email: string; password: string }) => Promise<string | null>;
+  onSignUp: (payload: {
+    name: string;
+    email: string;
+    password: string;
+  }) => Promise<string | null>;
+  onClaimPrimaryAdmin: (password: string) => Promise<string | null>;
   onClose: () => void;
   onSignOut: () => void;
 }
@@ -481,19 +477,33 @@ interface LoginModalProps {
 export function LoginModal({
   open,
   currentSession,
+  hasEverSignedIn,
   authError,
+  primaryAdminEmail,
+  adminNeedsSetup,
   onSignIn,
+  onSignUp,
+  onClaimPrimaryAdmin,
   onClose,
   onSignOut,
 }: LoginModalProps) {
   return (
-    <Modal open={open} onClose={onClose} ariaLabel="Portal Sign In" maxWidthClass="max-w-md">
+    <Modal
+      open={open}
+      onClose={onClose}
+      ariaLabel={hasEverSignedIn ? 'Log In' : 'Sign In'}
+      maxWidthClass="max-w-[400px]"
+    >
       <AuthCardContent
-        initialRole="student"
         currentSession={currentSession}
+        hasEverSignedIn={hasEverSignedIn}
         authError={authError}
+        primaryAdminEmail={primaryAdminEmail}
+        adminNeedsSetup={adminNeedsSetup}
         onSignIn={onSignIn}
-        onGoToStudentMenu={onClose}
+        onSignUp={onSignUp}
+        onClaimPrimaryAdmin={onClaimPrimaryAdmin}
+        onGoToPublicMenu={onClose}
         onSignOut={onSignOut}
         onClose={onClose}
       />

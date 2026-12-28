@@ -87,6 +87,17 @@ export interface StaffUser {
   roleId: string;
   active: boolean;
   addedAt: string;
+  passwordHash?: string;
+  passwordSalt?: string;
+}
+
+export interface StudentAccount {
+  id: string;
+  name: string;
+  email: string;
+  passwordHash: string;
+  passwordSalt: string;
+  createdAt: string;
 }
 
 export interface PermissionSet {
@@ -107,6 +118,7 @@ export interface RoleDefinition {
   description: string;
   permissions: PermissionSet;
   isSystem?: boolean;
+  portalRole?: AppUserRole;
 }
 
 export interface NotificationItem {

@@ -87,8 +87,23 @@ interface AdminViewProps {
   onSetItemStock: (itemId: string, initialStock: number) => void;
   onResetSoldCounts: () => void;
   // Staff
-  onAddStaff: (user: Omit<StaffUser, 'id' | 'addedAt'>) => void;
-  onUpdateStaff: (id: string, updates: Partial<Pick<StaffUser, 'name' | 'email' | 'roleId' | 'active'>>) => void;
+  onAddStaff: (user: {
+    name: string;
+    email: string;
+    roleId: string;
+    active: boolean;
+    password: string;
+  }) => Promise<string | null>;
+  onUpdateStaff: (
+    id: string,
+    updates: {
+      name?: string;
+      email?: string;
+      roleId?: string;
+      active?: boolean;
+      password?: string;
+    }
+  ) => Promise<string | null>;
   onDeleteStaff: (id: string) => void;
   // Roles
   onTogglePermission: (roleId: string, permKey: keyof PermissionSet) => void;

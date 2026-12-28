@@ -27,8 +27,10 @@ import type {
   PermissionSet,
   RoleDefinition,
   StaffUser,
+  StudentAccount,
   SystemSettings,
 } from './types';
+import { hashPassword, portalRoleForRoleId, verifyPassword } from './utils/auth';
 import { playChime } from './utils/format';
 
 const MENU_KEY = 'innovative_mess_menu_v1';
@@ -36,11 +38,13 @@ const CATEGORIES_KEY = 'innovative_mess_categories_v1';
 const ORDERS_KEY = 'innovative_mess_orders_v1';
 const PAYMENTS_KEY = 'innovative_mess_payments_v1';
 const STAFF_KEY = 'innovative_mess_staff_v1';
+const STUDENTS_KEY = 'innovative_mess_students_v1';
 const ROLES_KEY = 'innovative_mess_roles_v1';
 const NOTIFS_KEY = 'innovative_mess_notifications_v1';
 const LOGS_KEY = 'innovative_mess_logs_v1';
 const SETTINGS_KEY = 'innovative_mess_settings_v1';
 const SESSION_KEY = 'innovative_mess_session_v1';
+const HAS_SIGNED_IN_KEY = 'innovative_mess_has_signed_in_v1';
 
 function targetPortalForRole(role: AppUserRole): AppView {
   if (role === 'admin') return 'admin';
@@ -148,6 +152,9 @@ export default function App() {
   const [staff, setStaff] = useState<StaffUser[]>(() =>
     loadJson<StaffUser[]>(STAFF_KEY, INITIAL_STAFF)
   );
+  const [students, setStudents] = useState<StudentAccount[]>(() =>
+    loadJson<StudentAccount[]>(STUDENTS_KEY, [])
+  );
   const [roles, setRoles] = useState<RoleDefinition[]>(() =>
     loadJson<RoleDefinition[]>(ROLES_KEY, DEFAULT_ROLES)
   );
@@ -166,6 +173,13 @@ export default function App() {
   const [mobileTrayOpen, setMobileTrayOpen] = useState(false);
 
   const [currentUser, setCurrentUser] = useState<AuthSession | null>(() => loadSession());
+  const [hasEverSignedIn, setHasEverSignedIn] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(HAS_SIGNED_IN_KEY) === 'true' || Boolean(loadSession());
+    } catch {
+      return false;
+    }
+  });
   const [authError, setAuthError] = useState<string | null>(null);
   const [loginModalOpen, setLoginModalOpen] = useState(false);
 
@@ -228,6 +242,9 @@ export default function App() {
           case STAFF_KEY:
             setStaff(JSON.parse(e.newValue) as StaffUser[]);
             break;
+          case STUDENTS_KEY:
+            setStudents(JSON.parse(e.newValue) as StudentAccount[]);
+            break;
           case ROLES_KEY:
             setRoles(JSON.parse(e.newValue) as RoleDefinition[]);
             break;
@@ -254,6 +271,7 @@ export default function App() {
   useEffect(() => saveJson(ORDERS_KEY, orders), [orders]);
   useEffect(() => saveJson(PAYMENTS_KEY, payments), [payments]);
   useEffect(() => saveJson(STAFF_KEY, staff), [staff]);
+  useEffect(() => saveJson(STUDENTS_KEY, students), [students]);
   useEffect(() => saveJson(ROLES_KEY, roles), [roles]);
   useEffect(() => saveJson(NOTIFS_KEY, notifications), [notifications]);
   useEffect(() => saveJson(LOGS_KEY, activityLogs), [activityLogs]);
@@ -660,37 +678,127 @@ export default function App() {
     addLog('Menu', 'Reset menu and categories to starter defaults');
   };
 
-  const handleAddStaff = (user: Omit<StaffUser, 'id' | 'addedAt'>) => {
+  const handleAddStaff = async (user: {
+    name: string;
+    email: string;
+    roleId: string;
+    active: boolean;
+    password: string;
+  }): Promise<string | null> => {
+    const cleanEmail = user.email.trim().toLowerCase();
+    const cleanName = user.name.trim();
+    if (!cleanName || !cleanEmail) return 'Name and email are required.';
+    if (user.password.length < 6) return 'Password must be at least 6 characters.';
+    if (portalRoleForRoleId(roles, user.roleId) === 'student') {
+      return 'Student accounts are created via public sign up. Choose a staff or admin role.';
+    }
+    if (staff.some((s) => s.email.toLowerCase() === cleanEmail)) {
+      return 'A staff or admin account with this email already exists.';
+    }
+    if (students.some((s) => s.email.toLowerCase() === cleanEmail)) {
+      return 'This email is already registered to a student account.';
+    }
+
+    const { hash, salt } = await hashPassword(user.password);
     const newUser: StaffUser = {
-      ...user,
       id: `staff-${Date.now().toString(36)}`,
+      name: cleanName,
+      email: cleanEmail,
+      roleId: user.roleId,
+      active: user.active,
       addedAt: new Date().toISOString(),
+      passwordHash: hash,
+      passwordSalt: salt,
     };
-    setStaff((prev) => {
-      const exists = prev.some((s) => s.email.toLowerCase() === user.email.toLowerCase());
-      if (exists) {
-        return prev.map((s) =>
-          s.email.toLowerCase() === user.email.toLowerCase() ? { ...s, ...user } : s
-        );
-      }
-      return [...prev, newUser];
-    });
-    addLog('Staff', `Added user "${user.name}" (${user.email})`);
+    setStaff((prev) => [...prev, newUser]);
+    const assignedRole = roles.find((r) => r.id === user.roleId)?.name ?? user.roleId;
+    addLog('Staff', `Created account "${cleanName}" (${cleanEmail}, role: ${assignedRole})`);
+    return null;
   };
 
-  const handleUpdateStaff = (
+  const handleUpdateStaff = async (
     id: string,
-    updates: Partial<Pick<StaffUser, 'name' | 'email' | 'roleId' | 'active'>>
-  ) => {
+    updates: {
+      name?: string;
+      email?: string;
+      roleId?: string;
+      active?: boolean;
+      password?: string;
+    }
+  ): Promise<string | null> => {
     const target = staff.find((s) => s.id === id);
-    setStaff((prev) => prev.map((s) => (s.id === id ? { ...s, ...updates } : s)));
-    if (target) addLog('Staff', `Updated user "${target.name}"`);
+    if (!target) return 'Account not found.';
+
+    const nextEmail = (updates.email ?? target.email).trim().toLowerCase();
+    const nextRoleId = updates.roleId ?? target.roleId;
+    const nextActive = updates.active ?? target.active;
+
+    if (portalRoleForRoleId(roles, nextRoleId) === 'student') {
+      return 'Choose a staff or admin role for dashboard accounts.';
+    }
+    if (
+      staff.some((s) => s.id !== id && s.email.toLowerCase() === nextEmail) ||
+      students.some((s) => s.email.toLowerCase() === nextEmail)
+    ) {
+      return 'Another account already uses this email address.';
+    }
+    if (updates.password !== undefined && updates.password.length > 0 && updates.password.length < 6) {
+      return 'New password must be at least 6 characters.';
+    }
+
+    const wasActiveAdmin =
+      target.active && portalRoleForRoleId(roles, target.roleId) === 'admin';
+    const remainsActiveAdmin =
+      nextActive && portalRoleForRoleId(roles, nextRoleId) === 'admin';
+    if (wasActiveAdmin && !remainsActiveAdmin) {
+      const otherActiveAdmins = staff.filter(
+        (s) => s.id !== id && s.active && portalRoleForRoleId(roles, s.roleId) === 'admin'
+      );
+      if (otherActiveAdmins.length === 0) {
+        return 'At least one active Administrator account is required.';
+      }
+    }
+
+    let passwordFields: { passwordHash?: string; passwordSalt?: string } = {};
+    if (updates.password && updates.password.length >= 6) {
+      const { hash, salt } = await hashPassword(updates.password);
+      passwordFields = { passwordHash: hash, passwordSalt: salt };
+    }
+
+    setStaff((prev) =>
+      prev.map((s) =>
+        s.id === id
+          ? {
+              ...s,
+              name: updates.name?.trim() || s.name,
+              email: nextEmail,
+              roleId: nextRoleId,
+              active: nextActive,
+              ...passwordFields,
+            }
+          : s
+      )
+    );
+    addLog(
+      'Staff',
+      `Updated user "${updates.name?.trim() || target.name}"${updates.password ? ' (password reset)' : ''}`
+    );
+    return null;
   };
 
   const handleDeleteStaff = (id: string) => {
     const target = staff.find((s) => s.id === id);
+    if (!target) return;
+    if (target.active && portalRoleForRoleId(roles, target.roleId) === 'admin') {
+      const otherActiveAdmins = staff.filter(
+        (s) => s.id !== id && s.active && portalRoleForRoleId(roles, s.roleId) === 'admin'
+      );
+      if (otherActiveAdmins.length === 0) {
+        return;
+      }
+    }
     setStaff((prev) => prev.filter((s) => s.id !== id));
-    if (target) addLog('Staff', `Removed user "${target.name}"`);
+    addLog('Staff', `Removed user "${target.name}"`);
   };
 
   const handleTogglePermission = (roleId: string, permKey: keyof PermissionSet) => {
@@ -710,6 +818,7 @@ export default function App() {
       id: `role-${Date.now().toString(36)}`,
       name,
       description: description || 'Custom dining hall role.',
+      portalRole: 'staff',
       permissions: {
         manageMenu: false,
         manageInventory: false,
@@ -738,26 +847,171 @@ export default function App() {
     addNotification('Settings Updated', 'System configuration changes are now live.', 'system');
   };
 
-  const handlePortalSignIn = ({
+  const primaryAdmin = useMemo(
+    () =>
+      staff.find(
+        (s) => s.active && portalRoleForRoleId(roles, s.roleId) === 'admin'
+      ) ?? null,
+    [staff, roles]
+  );
+
+  const adminNeedsSetup = useMemo(
+    () =>
+      Boolean(
+        primaryAdmin &&
+          !staff.some(
+            (s) =>
+              s.active &&
+              portalRoleForRoleId(roles, s.roleId) === 'admin' &&
+              Boolean(s.passwordHash && s.passwordSalt)
+          )
+      ),
+    [primaryAdmin, staff, roles]
+  );
+
+  const completeSignIn = (session: AuthSession) => {
+    setCurrentUser(session);
+    setHasEverSignedIn(true);
+    try {
+      localStorage.setItem(HAS_SIGNED_IN_KEY, 'true');
+    } catch {
+      // Ignore storage issues
+    }
+    setAuthError(null);
+    setLoginModalOpen(false);
+    addLog('Auth', `Signed in as ${session.role} (${session.email})`, session.name);
+    navigateToScreen(targetPortalForRole(session.role));
+  };
+
+  const handleUnifiedSignIn = async ({
+    email,
+    password,
+  }: {
+    email: string;
+    password: string;
+  }): Promise<string | null> => {
+    const cleanEmail = email.trim().toLowerCase();
+
+    const staffAccount = staff.find((s) => s.email.toLowerCase() === cleanEmail);
+    if (staffAccount) {
+      if (!staffAccount.active) {
+        return 'This account has been deactivated. Contact an administrator.';
+      }
+      if (!staffAccount.passwordHash || !staffAccount.passwordSalt) {
+        if (adminNeedsSetup && primaryAdmin?.id === staffAccount.id) {
+          return handleClaimPrimaryAdmin(password);
+        }
+        return 'No password has been set for this account yet. Ask an administrator to set one.';
+      }
+      const ok = await verifyPassword(
+        password,
+        staffAccount.passwordHash,
+        staffAccount.passwordSalt
+      );
+      if (!ok) {
+        return 'Invalid email or password.';
+      }
+      const role = portalRoleForRoleId(roles, staffAccount.roleId);
+      completeSignIn({
+        name: staffAccount.name,
+        email: staffAccount.email,
+        role,
+        signedInAt: new Date().toISOString(),
+      });
+      return null;
+    }
+
+    const studentAccount = students.find((s) => s.email.toLowerCase() === cleanEmail);
+    if (studentAccount) {
+      const ok = await verifyPassword(
+        password,
+        studentAccount.passwordHash,
+        studentAccount.passwordSalt
+      );
+      if (!ok) {
+        return 'Invalid email or password.';
+      }
+      completeSignIn({
+        name: studentAccount.name,
+        email: studentAccount.email,
+        role: 'student',
+        signedInAt: new Date().toISOString(),
+      });
+      return null;
+    }
+
+    return 'Invalid email or password.';
+  };
+
+  const handlePublicSignUp = async ({
     name,
     email,
-    role,
+    password,
   }: {
     name: string;
     email: string;
-    role: AppUserRole;
-  }) => {
-    const session: AuthSession = {
-      name,
-      email,
-      role,
-      signedInAt: new Date().toISOString(),
+    password: string;
+  }): Promise<string | null> => {
+    const cleanName = name.trim();
+    const cleanEmail = email.trim().toLowerCase();
+
+    if (!cleanName) return 'Please enter your full name.';
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return 'Please enter a valid email address.';
+    }
+    if (password.length < 6) {
+      return 'Password must be at least 6 characters.';
+    }
+    if (
+      staff.some((s) => s.email.toLowerCase() === cleanEmail) ||
+      students.some((s) => s.email.toLowerCase() === cleanEmail)
+    ) {
+      return 'An account with this email already exists.';
+    }
+
+    const { hash, salt } = await hashPassword(password);
+    const newStudent: StudentAccount = {
+      id: `stu-${Date.now().toString(36)}`,
+      name: cleanName,
+      email: cleanEmail,
+      passwordHash: hash,
+      passwordSalt: salt,
+      createdAt: new Date().toISOString(),
     };
-    setCurrentUser(session);
-    setAuthError(null);
-    setLoginModalOpen(false);
-    addLog('Auth', `Signed in to ${role} portal (${email})`, name);
-    navigateToScreen(targetPortalForRole(role));
+    setStudents((prev) => [...prev, newStudent]);
+    addLog('Auth', `Registered student account (${cleanEmail})`, cleanName);
+    completeSignIn({
+      name: newStudent.name,
+      email: newStudent.email,
+      role: 'student',
+      signedInAt: new Date().toISOString(),
+    });
+    return null;
+  };
+
+  const handleClaimPrimaryAdmin = async (password: string): Promise<string | null> => {
+    if (!adminNeedsSetup || !primaryAdmin) {
+      return 'Primary admin password has already been configured. Please sign in.';
+    }
+    if (password.length < 6) {
+      return 'Password must be at least 6 characters.';
+    }
+    const { hash, salt } = await hashPassword(password);
+    setStaff((prev) =>
+      prev.map((s) =>
+        s.id === primaryAdmin.id
+          ? { ...s, passwordHash: hash, passwordSalt: salt }
+          : s
+      )
+    );
+    addLog('Auth', `Activated primary admin account (${primaryAdmin.email})`, primaryAdmin.name);
+    completeSignIn({
+      name: primaryAdmin.name,
+      email: primaryAdmin.email,
+      role: 'admin',
+      signedInAt: new Date().toISOString(),
+    });
+    return null;
   };
 
   const handleSignOut = () => {
@@ -793,6 +1047,7 @@ export default function App() {
           trayTotal={trayTotal}
           onOpenTray={() => setMobileTrayOpen(true)}
           session={currentUser}
+          hasEverSignedIn={hasEverSignedIn}
           onOpenLogin={() => {
             setAuthError(null);
             setLoginModalOpen(true);
@@ -832,10 +1087,14 @@ export default function App() {
             />
           ) : (
             <LoginGate
-              role="student"
               currentSession={currentUser}
+              hasEverSignedIn={hasEverSignedIn}
               authError={authError}
-              onSignIn={handlePortalSignIn}
+              primaryAdminEmail={primaryAdmin?.email}
+              adminNeedsSetup={adminNeedsSetup}
+              onSignIn={handleUnifiedSignIn}
+              onSignUp={handlePublicSignUp}
+              onClaimPrimaryAdmin={handleClaimPrimaryAdmin}
               onCancel={() => navigateToScreen('customer')}
               onSignOut={handleSignOut}
             />
@@ -850,11 +1109,15 @@ export default function App() {
             />
           ) : (
             <LoginGate
-              role="staff"
               currentSession={currentUser}
+              hasEverSignedIn={hasEverSignedIn}
               accessDeniedMessage={kitchenDeniedMsg}
               authError={authError}
-              onSignIn={handlePortalSignIn}
+              primaryAdminEmail={primaryAdmin?.email}
+              adminNeedsSetup={adminNeedsSetup}
+              onSignIn={handleUnifiedSignIn}
+              onSignUp={handlePublicSignUp}
+              onClaimPrimaryAdmin={handleClaimPrimaryAdmin}
               onCancel={() => navigateToScreen('customer')}
               onSignOut={handleSignOut}
             />
@@ -907,11 +1170,15 @@ export default function App() {
             />
           ) : (
             <LoginGate
-              role="admin"
               currentSession={currentUser}
+              hasEverSignedIn={hasEverSignedIn}
               accessDeniedMessage={adminDeniedMsg}
               authError={authError}
-              onSignIn={handlePortalSignIn}
+              primaryAdminEmail={primaryAdmin?.email}
+              adminNeedsSetup={adminNeedsSetup}
+              onSignIn={handleUnifiedSignIn}
+              onSignUp={handlePublicSignUp}
+              onClaimPrimaryAdmin={handleClaimPrimaryAdmin}
               onCancel={() => navigateToScreen('customer')}
               onSignOut={handleSignOut}
             />
@@ -921,8 +1188,13 @@ export default function App() {
       <LoginModal
         open={loginModalOpen}
         currentSession={currentUser}
+        hasEverSignedIn={hasEverSignedIn}
         authError={authError}
-        onSignIn={handlePortalSignIn}
+        primaryAdminEmail={primaryAdmin?.email}
+        adminNeedsSetup={adminNeedsSetup}
+        onSignIn={handleUnifiedSignIn}
+        onSignUp={handlePublicSignUp}
+        onClaimPrimaryAdmin={handleClaimPrimaryAdmin}
         onClose={() => {
           setLoginModalOpen(false);
           setAuthError(null);

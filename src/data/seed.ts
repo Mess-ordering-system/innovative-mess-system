@@ -122,6 +122,7 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
     name: 'Administrator',
     description: 'Full access across menu, orders, payments, staff, reports, and system settings.',
     isSystem: true,
+    portalRole: 'admin',
     permissions: {
       manageMenu: true,
       manageInventory: true,
@@ -139,6 +140,7 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
     name: 'Kitchen Staff',
     description: 'Receives orders, updates meal preparation statuses, and monitors kitchen stock.',
     isSystem: true,
+    portalRole: 'staff',
     permissions: {
       manageMenu: false,
       manageInventory: true,
@@ -155,6 +157,7 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
     id: 'role-manager',
     name: 'Mess Supervisor',
     description: 'Oversees daily menu, inventory, customer orders, payments, and sales reports.',
+    portalRole: 'staff',
     permissions: {
       manageMenu: true,
       manageInventory: true,
@@ -172,6 +175,7 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
     name: 'Student',
     description: 'Standard public diner account with order history and profile access.',
     isSystem: true,
+    portalRole: 'student',
     permissions: {
       manageMenu: false,
       manageInventory: false,
