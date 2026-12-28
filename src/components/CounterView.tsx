@@ -75,7 +75,7 @@ export function CounterView({
       for (const item of order.items) {
         const entry = counts.get(item.itemId) || { qty: 0, revenue: 0 };
         entry.qty += item.quantity;
-        entry.revenue += item.quantity * item.unitPrice;
+        entry.revenue += item.quantity * (item.unitPrice ?? item.price);
         counts.set(item.itemId, entry);
       }
     }
@@ -106,7 +106,7 @@ export function CounterView({
         const cat: MenuCategory = dish ? dish.category : 'Mains';
         const cur = totals.get(cat) || { qty: 0, revenue: 0 };
         cur.qty += line.quantity;
-        cur.revenue += line.quantity * line.unitPrice;
+        cur.revenue += line.quantity * (line.unitPrice ?? line.price);
         totals.set(cat, cur);
       }
     }

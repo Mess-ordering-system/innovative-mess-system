@@ -215,7 +215,7 @@ export function StudentView({
                         {item.name}
                       </span>
                       <span className="font-mono text-xs text-[#4A5B51] tabular-nums">
-                        {formatCurrency(item.quantity * item.unitPrice)}
+                        {formatCurrency(item.quantity * (item.unitPrice ?? item.price))}
                       </span>
                     </li>
                   ))}

@@ -280,7 +280,7 @@ export function AdminView(props: AdminViewProps) {
       ord.items.forEach((line) => {
         const dish = menu.find((m) => m.id === line.itemId);
         const cat = dish?.category ?? 'Other';
-        categoryTotals.set(cat, (categoryTotals.get(cat) ?? 0) + line.unitPrice * line.quantity);
+        categoryTotals.set(cat, (categoryTotals.get(cat) ?? 0) + (line.unitPrice ?? line.price) * line.quantity);
       });
     });
     const revenueByCategory = Array.from(categoryTotals.entries()).sort((a, b) => b[1] - a[1]);
@@ -1341,7 +1341,7 @@ export function AdminView(props: AdminViewProps) {
                       </span>
                     </button>
                     <span className="font-mono text-xs text-[#4A5B51] tabular-nums">
-                      {formatCurrency(item.unitPrice * item.quantity)}
+                      {formatCurrency((item.unitPrice ?? item.price) * item.quantity)}
                     </span>
                   </li>
                 ))}
