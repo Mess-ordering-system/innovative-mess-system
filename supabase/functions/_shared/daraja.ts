@@ -37,7 +37,26 @@ function nairobiTimestamp(): string {
   return `${value.year}${value.month}${value.day}${value.hour}${value.minute}${value.second}`;
 }
 
+let cachedAccessToken: { token: string; expiresAt: number } | null = null;
+let accessTokenRequest: Promise<string> | null = null;
+
 async function getAccessToken(): Promise<string> {
+  if (cachedAccessToken && cachedAccessToken.expiresAt > Date.now()) {
+    console.info('Daraja OAuth token cache hit.');
+    return cachedAccessToken.token;
+  }
+  if (accessTokenRequest) return accessTokenRequest;
+
+  accessTokenRequest = fetchAccessToken();
+  try {
+    return await accessTokenRequest;
+  } finally {
+    accessTokenRequest = null;
+  }
+}
+
+async function fetchAccessToken(): Promise<string> {
+  const startedAt = performance.now();
   const credentials = btoa(
     `${requiredEnv('DARAJA_CONSUMER_KEY')}:${requiredEnv('DARAJA_CONSUMER_SECRET')}`,
   );
@@ -49,6 +68,18 @@ async function getAccessToken(): Promise<string> {
   if (!response.ok || typeof payload.access_token !== 'string') {
     throw new Error(`Daraja OAuth was rejected (HTTP ${response.status}).`);
   }
+  const expiresIn = Number(payload.expires_in);
+  if (!Number.isFinite(expiresIn) || expiresIn <= 0) {
+    throw new Error('Daraja OAuth response did not include a valid token expiry.');
+  }
+  cachedAccessToken = {
+    token: payload.access_token,
+    expiresAt: Date.now() + Math.max(0, expiresIn - 60) * 1000,
+  };
+  console.info('Daraja OAuth token fetched:', {
+    durationMs: Math.round(performance.now() - startedAt),
+    cacheDurationSeconds: Math.max(0, expiresIn - 60),
+  });
   return payload.access_token;
 }
 
@@ -68,6 +99,7 @@ export async function startStkPush(input: {
   const secret = requiredEnv('DARAJA_CALLBACK_SECRET', 'CALLBACK_SECRET');
   const callbackUrl = `${requiredEnv('SUPABASE_URL')}/functions/v1/mpesa-callback/${encodeURIComponent(secret)}`;
   const accessToken = await getAccessToken();
+  const stkStartedAt = performance.now();
   const response = await fetch(`${darajaBaseUrl()}/mpesa/stkpush/v1/processrequest`, {
     method: 'POST',
     headers: {
@@ -94,8 +126,15 @@ export async function startStkPush(input: {
     payload.ResponseCode !== '0' ||
     typeof payload.CheckoutRequestID !== 'string'
   ) {
+    console.info('Daraja STK request rejected:', {
+      durationMs: Math.round(performance.now() - stkStartedAt),
+      httpStatus: response.status,
+    });
     throw new Error(`Daraja rejected the STK Push request (HTTP ${response.status}).`);
   }
+  console.info('Daraja STK request accepted:', {
+    durationMs: Math.round(performance.now() - stkStartedAt),
+  });
 
   return {
     checkoutRequestId: payload.CheckoutRequestID,

@@ -1,4 +1,4 @@
-import { corsHeaders, handleOptions, jsonResponse } from '../_shared/http.ts';
+import { handleOptions, jsonResponse } from '../_shared/http.ts';
 import { startStkPush } from '../_shared/daraja.ts';
 import { createServiceClient, getOptionalUserId } from '../_shared/supabase.ts';
 import { normalizeMpesaPhone } from '../_shared/phone.ts';
@@ -8,6 +8,7 @@ interface CreateOrderRequest {
   customerName?: string;
   phone?: string;
   items?: Array<{ menu_item_id: string; quantity: number }>;
+  idempotency_key?: string;
 }
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -19,8 +20,15 @@ Deno.serve(async (request: Request) => {
 
   try {
     const body = await request.json() as CreateOrderRequest;
+    const requestStartedAt = performance.now();
     if (body.orderId && !uuidPattern.test(body.orderId)) {
       return jsonResponse({ error: 'A valid order ID is required.' }, 400);
+    }
+    if (body.idempotency_key !== undefined && !uuidPattern.test(body.idempotency_key)) {
+      return jsonResponse({ error: 'A valid checkout idempotency key is required.' }, 400);
+    }
+    if (!body.orderId && !body.idempotency_key) {
+      return jsonResponse({ error: 'A checkout idempotency key is required.' }, 400);
     }
     let phone = normalizeMpesaPhone(body.phone ?? '');
     const supabase = createServiceClient();
@@ -38,13 +46,27 @@ Deno.serve(async (request: Request) => {
     }
 
     const userId = await getOptionalUserId(request);
-    const { data: prepared, error: prepareError } = await supabase.rpc('begin_order_payment_with_user', {
-      p_order_id: body.orderId ?? null,
-      p_customer_name: body.customerName ?? null,
-      p_phone: phone,
-      p_items: body.items ?? null,
-      p_customer_id: userId,
-      p_user_id: userId,
+    const prepareStartedAt = performance.now();
+    const { data: prepared, error: prepareError } = body.idempotency_key
+      ? await supabase.rpc('begin_order_payment_idempotent', {
+          p_idempotency_key: body.idempotency_key,
+          p_order_id: body.orderId ?? null,
+          p_customer_name: body.customerName ?? null,
+          p_phone: phone,
+          p_items: body.items ?? null,
+          p_customer_id: userId,
+          p_user_id: userId,
+        })
+      : await supabase.rpc('begin_order_payment_with_user', {
+          p_order_id: body.orderId ?? null,
+          p_customer_name: body.customerName ?? null,
+          p_phone: phone,
+          p_items: body.items ?? null,
+          p_customer_id: userId,
+          p_user_id: userId,
+        });
+    console.info('create-order database preparation completed:', {
+      durationMs: Math.round(performance.now() - prepareStartedAt),
     });
 
     if (prepareError) {
@@ -58,6 +80,9 @@ Deno.serve(async (request: Request) => {
       if (message.includes('ORDER_NOT_RETRYABLE')) {
         return jsonResponse({ error: 'This order can no longer receive another payment prompt.' }, 409);
       }
+      if (message.includes('IDEMPOTENCY_KEY_MISMATCH')) {
+        return jsonResponse({ error: 'This checkout key is already associated with different order details.' }, 409);
+      }
       if (message.includes('INVALID_PHONE') || message.includes('INVALID_ORDER')) {
         return jsonResponse({ error: 'Check the order details and try again.' }, 400);
       }
@@ -68,26 +93,38 @@ Deno.serve(async (request: Request) => {
     const orderId = String(prepared.order_id);
     const paymentId = String(prepared.payment_id);
     if (prepared.reused === true) {
-      console.info('Reusing recent initiated payment; skipping duplicate STK Push:', {
+      console.info('Reusing checkout idempotency payment; skipping duplicate STK Push:', {
         orderId,
         paymentId,
       });
+      const paymentStatus = String(prepared.payment_status ?? 'INITIATED');
+      const mappedPaymentStatus = paymentStatus === 'SUCCESS'
+        ? 'SUCCESS'
+        : paymentStatus === 'INITIATED'
+          ? 'INITIATED'
+          : 'FAILED';
       return jsonResponse({
         orderId,
         orderNo: prepared.order_no,
         expiresAt: prepared.expires_at,
         promptCreatedAt: prepared.prompt_created_at,
-        paymentStatus: 'INITIATED',
+        paymentStatus: mappedPaymentStatus,
         checkoutRequestId: prepared.checkout_request_id ?? null,
         reused: true,
+        message: prepared.payment_result_desc ?? undefined,
       });
     }
 
     try {
+      const darajaStartedAt = performance.now();
       const push = await startStkPush({
         phone,
         amountKes: Number(prepared.total_kes),
         orderNo: String(prepared.order_no),
+      });
+      console.info('create-order Daraja STK request completed:', {
+        durationMs: Math.round(performance.now() - darajaStartedAt),
+        totalElapsedMs: Math.round(performance.now() - requestStartedAt),
       });
       const { error: saveError } = await supabase
         .from('payments')
@@ -114,6 +151,8 @@ Deno.serve(async (request: Request) => {
         expiresAt: prepared.expires_at,
         promptCreatedAt: prepared.prompt_created_at,
         paymentStatus: 'INITIATED',
+        checkoutRequestId: push.checkoutRequestId,
+        reused: false,
       });
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : 'Unknown Daraja error.';

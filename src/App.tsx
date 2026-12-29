@@ -424,6 +424,7 @@ export default function App() {
     (input: {
       customerName: string;
       phone: string;
+      idempotencyKey: string;
       items: Array<{ menu_item_id: string; quantity: number }>;
     }) => createOrder(input),
     []

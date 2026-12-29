@@ -21,6 +21,7 @@ interface CustomerViewProps {
   onPlaceOrder: (input: {
     customerName: string;
     phone: string;
+    idempotencyKey: string;
     items: Array<{ menu_item_id: string; quantity: number }>;
   }) => Promise<StartedOrder>;
   onOrderStarted: (orderId: string) => void;
@@ -54,6 +55,17 @@ export function CustomerView({
   const [submitting, setSubmitting] = useState(false);
   const [orderError, setOrderError] = useState<string | null>(null);
   const submissionInFlight = useRef(false);
+  const checkoutIdempotencyKey = useRef<string | null>(null);
+
+  const handleUpdateTrayItem = (itemId: string, delta: number) => {
+    checkoutIdempotencyKey.current = null;
+    onUpdateTrayItem(itemId, delta);
+  };
+
+  const handleClearTray = () => {
+    checkoutIdempotencyKey.current = null;
+    onClearTray();
+  };
 
   const filteredMenu = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -106,23 +118,32 @@ export function CustomerView({
     submissionInFlight.current = true;
     setSubmitting(true);
     setOrderError(null);
+    let navigationStarted = false;
     try {
+      const idempotencyKey =
+        checkoutIdempotencyKey.current ?? crypto.randomUUID();
+      checkoutIdempotencyKey.current = idempotencyKey;
       const created = await onPlaceOrder({
         customerName: customerName.trim(),
         phone,
+        idempotencyKey,
         items: trayLines.map(({ item, quantity }) => ({
           menu_item_id: item.id,
           quantity,
         })),
       });
+      onOrderStarted(created.orderId);
+      navigationStarted = true;
+      checkoutIdempotencyKey.current = null;
       setPaymentModalOpen(false);
       onCloseMobileTray();
-      onOrderStarted(created.orderId);
     } catch (err) {
       setOrderError(err instanceof Error ? err.message : 'Unable to submit order.');
     } finally {
-      submissionInFlight.current = false;
-      setSubmitting(false);
+      if (!navigationStarted) {
+        submissionInFlight.current = false;
+        setSubmitting(false);
+      }
     }
   };
 
@@ -133,7 +154,7 @@ export function CustomerView({
         {trayLines.length > 0 && (
           <button
             type="button"
-            onClick={onClearTray}
+            onClick={handleClearTray}
             className="inline-flex items-center gap-1.5 text-xs font-medium text-[#D7ECE0] hover:text-white transition-colors cursor-pointer"
           >
             <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
@@ -178,7 +199,7 @@ export function CustomerView({
                       <button
                         type="button"
                         aria-label={`Remove one ${item.name}`}
-                        onClick={() => onUpdateTrayItem(item.id, -1)}
+                        onClick={() => handleUpdateTrayItem(item.id, -1)}
                         className="w-9 h-9 flex items-center justify-center text-[#1E964F] hover:bg-[#EBF6EF] rounded-l-lg transition-colors cursor-pointer"
                       >
                         <Minus className="w-3.5 h-3.5" aria-hidden="true" />
@@ -190,7 +211,7 @@ export function CustomerView({
                         type="button"
                         aria-label={`Add one ${item.name}`}
                         disabled={!canAddMore}
-                        onClick={() => onUpdateTrayItem(item.id, 1)}
+                        onClick={() => handleUpdateTrayItem(item.id, 1)}
                         className="w-9 h-9 flex items-center justify-center text-[#1E964F] hover:bg-[#EBF6EF] disabled:opacity-40 disabled:cursor-not-allowed rounded-r-lg transition-colors cursor-pointer"
                       >
                         <Plus className="w-3.5 h-3.5" aria-hidden="true" />
@@ -198,7 +219,7 @@ export function CustomerView({
                     </div>
                     <button
                       type="button"
-                      onClick={() => onUpdateTrayItem(item.id, -quantity)}
+                      onClick={() => handleUpdateTrayItem(item.id, -quantity)}
                       className="text-xs text-[#64756B] hover:text-[#B43E32] transition-colors cursor-pointer"
                     >
                       Remove
@@ -224,6 +245,7 @@ export function CustomerView({
           disabled={trayLines.length === 0}
           onClick={() => {
             setOrderError(null);
+            checkoutIdempotencyKey.current ??= crypto.randomUUID();
             setPaymentModalOpen(true);
           }}
           className="mt-3.5 w-full min-h-[44px] px-4 py-2.5 text-sm font-semibold text-white bg-[#1E964F] hover:bg-[#146B38] disabled:bg-[#D2E4D9] disabled:text-[#64756B] disabled:cursor-not-allowed rounded-lg shadow-[0_1px_2px_rgba(20,74,42,0.12)] transition-colors cursor-pointer tabular-nums"
@@ -363,7 +385,7 @@ export function CustomerView({
                           <button
                             type="button"
                             disabled={soldOut}
-                            onClick={() => onUpdateTrayItem(item.id, 1)}
+                            onClick={() => handleUpdateTrayItem(item.id, 1)}
                             className="px-4 py-2 min-h-[40px] text-sm font-semibold text-white bg-[#1E964F] hover:bg-[#146B38] disabled:bg-[#DCE8E0] disabled:text-[#7F8F85] disabled:cursor-not-allowed rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                           >
                             {soldOut ? 'Sold out' : 'Add'}
@@ -373,7 +395,7 @@ export function CustomerView({
                             <button
                               type="button"
                               aria-label={`Remove one ${item.name}`}
-                              onClick={() => onUpdateTrayItem(item.id, -1)}
+                              onClick={() => handleUpdateTrayItem(item.id, -1)}
                               className="w-9 h-9 flex items-center justify-center text-[#1E964F] hover:bg-[#D7ECE0] rounded-l-lg transition-colors cursor-pointer"
                             >
                               <Minus className="w-3.5 h-3.5" aria-hidden="true" />
@@ -385,7 +407,7 @@ export function CustomerView({
                               type="button"
                               aria-label={`Add one ${item.name}`}
                               disabled={soldOut}
-                              onClick={() => onUpdateTrayItem(item.id, 1)}
+                              onClick={() => handleUpdateTrayItem(item.id, 1)}
                               className="w-9 h-9 flex items-center justify-center text-[#1E964F] hover:bg-[#D7ECE0] disabled:opacity-40 disabled:cursor-not-allowed rounded-r-lg transition-colors cursor-pointer"
                             >
                               <Plus className="w-3.5 h-3.5" aria-hidden="true" />
@@ -553,7 +575,7 @@ export function CustomerView({
                   }
                   className="flex-1 min-h-[44px] px-4 py-2 text-sm font-semibold text-white bg-[#1E964F] hover:bg-[#146B38] disabled:opacity-50 disabled:cursor-not-allowed rounded-lg shadow-[0_1px_2px_rgba(20,74,42,0.12)] transition-colors cursor-pointer tabular-nums"
                 >
-                  {submitting ? 'Starting...' : `Pay ${formatCurrency(totalAmount)}`}
+                  {submitting ? 'Sending M-Pesa prompt…' : `Pay ${formatCurrency(totalAmount)}`}
                 </button>
               </div>
             </form>

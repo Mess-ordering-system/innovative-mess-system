@@ -20,6 +20,7 @@ export interface StaffInviteResult {
 export interface StartOrderInput {
   customerName?: string;
   phone: string;
+  idempotencyKey?: string;
   items?: Array<{ menu_item_id: string; quantity: number }>;
   orderId?: string;
 }
@@ -29,7 +30,7 @@ export interface StartedOrder {
   orderNo: string;
   expiresAt: string;
   promptCreatedAt: string;
-  paymentStatus: 'INITIATED' | 'FAILED';
+  paymentStatus: 'INITIATED' | 'FAILED' | 'SUCCESS';
   checkoutRequestId?: string | null;
   reused?: boolean;
   message?: string;
@@ -385,8 +386,10 @@ export function createOrder(input: StartOrderInput): Promise<StartedOrder> {
   if (input.phone && !phone) {
     return Promise.reject(new Error('Enter a valid Kenyan phone number.'));
   }
+  const { idempotencyKey, ...request } = input;
   return invokeFunction<StartedOrder>('create-order', {
-    ...input,
+    ...request,
+    ...(idempotencyKey ? { idempotency_key: idempotencyKey } : {}),
     phone: phone ?? input.phone,
   });
 }
