@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 import type { MenuCategory, MenuItem } from '../types';
 import { formatCurrency, normalizeMpesaPhone } from '../utils/format';
-import type { StartedOrder } from '../lib/api';
+import type { OrderStatusData, StartedOrder } from '../lib/api';
 
 interface CustomerViewProps {
   menu: MenuItem[];
@@ -24,7 +24,7 @@ interface CustomerViewProps {
     idempotencyKey: string;
     items: Array<{ menu_item_id: string; quantity: number }>;
   }) => Promise<StartedOrder>;
-  onOrderStarted: (orderId: string) => void;
+  onOrderStarted: (order: OrderStatusData) => void;
   mobileTrayOpen: boolean;
   onCloseMobileTray: () => void;
 }
@@ -35,6 +35,11 @@ const CATEGORIES: Array<'All' | MenuCategory> = [
   'Breads & Snacks',
   'Drinks',
 ];
+
+function maskPhone(phone: string): string {
+  const national = phone.startsWith('254') ? `0${phone.slice(3)}` : phone;
+  return `${national.slice(0, 4)} ••• ${national.slice(-3)}`;
+}
 
 export function CustomerView({
   menu,
@@ -132,7 +137,31 @@ export function CustomerView({
           quantity,
         })),
       });
-      onOrderStarted(created.orderId);
+      const snapshot: OrderStatusData = {
+        id: created.orderId,
+        order_no: created.orderNo,
+        customer_name: customerName.trim(),
+        maskedPhone: maskPhone(phone),
+        status: 'PENDING_PAYMENT',
+        total_kes: totalAmount,
+        needs_swap: false,
+        pickup_code: null,
+        created_at: created.promptCreatedAt,
+        expires_at: created.expiresAt,
+        paid_at: null,
+        items: trayLines.map(({ item, quantity }) => ({
+          itemId: item.id,
+          name: item.name,
+          quantity,
+          unitPrice: item.price,
+        })),
+        latestPayment: {
+          status: created.paymentStatus,
+          result_desc: created.message ?? null,
+          created_at: created.promptCreatedAt,
+        },
+      };
+      onOrderStarted(snapshot);
       navigationStarted = true;
       checkoutIdempotencyKey.current = null;
       setPaymentModalOpen(false);

@@ -22,18 +22,34 @@ const pendingStatusMessages = [
   'Waiting for Safaricom confirmation...',
   'Almost there — finalizing your pickup code...',
 ];
+const progressSteps = ['Received', 'Preparing', 'Ready'];
 
-export function OrderStatusView({ orderId }: { orderId: string }) {
-  const [order, setOrder] = useState<OrderStatusData | null>(null);
+export function OrderStatusView({
+  orderId,
+  initialOrder = null,
+}: {
+  orderId: string;
+  initialOrder?: OrderStatusData | null;
+}) {
+  const matchingInitialOrder = initialOrder?.id === orderId ? initialOrder : null;
+  const [order, setOrder] = useState<OrderStatusData | null>(matchingInitialOrder);
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [now, setNow] = useState(Date.now());
   const [statusMessageIndex, setStatusMessageIndex] = useState(0);
+  const [showingPromptSentAnimation, setShowingPromptSentAnimation] = useState(
+    matchingInitialOrder?.status === 'PENDING_PAYMENT'
+      && matchingInitialOrder.latestPayment?.status !== 'FAILED'
+      && matchingInitialOrder.latestPayment?.status !== 'CANCELLED'
+      && matchingInitialOrder.latestPayment?.status !== 'TIMEOUT',
+  );
   const [resending, setResending] = useState(false);
-  const orderRef = useRef<OrderStatusData | null>(null);
+  const orderRef = useRef<OrderStatusData | null>(matchingInitialOrder);
   const loadingRef = useRef(false);
   const isPaymentFailed = ['CANCELLED', 'TIMEOUT', 'FAILED'].includes(order?.latestPayment?.status ?? '');
-  const isWaitingForPayment = order?.status === 'PENDING_PAYMENT' && !isPaymentFailed;
+  const isWaitingForPayment = order?.status === 'PENDING_PAYMENT'
+    && !isPaymentFailed
+    && order.latestPayment?.status !== 'SUCCESS';
 
   const loadOrder = useCallback(async () => {
     if (!uuidPattern.test(orderId)) {
@@ -57,10 +73,17 @@ export function OrderStatusView({ orderId }: { orderId: string }) {
   }, [orderId]);
 
   useEffect(() => {
-    orderRef.current = null;
-    setOrder(null);
+    const snapshot = initialOrder?.id === orderId ? initialOrder : null;
+    orderRef.current = snapshot;
+    setOrder(snapshot);
     setError(null);
     setActionError(null);
+    setShowingPromptSentAnimation(
+      snapshot?.status === 'PENDING_PAYMENT'
+        && snapshot.latestPayment?.status !== 'FAILED'
+        && snapshot.latestPayment?.status !== 'CANCELLED'
+        && snapshot.latestPayment?.status !== 'TIMEOUT',
+    );
     void loadOrder();
     if (!uuidPattern.test(orderId)) return;
     const pollTimer = window.setInterval(() => {
@@ -75,7 +98,13 @@ export function OrderStatusView({ orderId }: { orderId: string }) {
       }
     }, 3_000);
     return () => window.clearInterval(pollTimer);
-  }, [loadOrder, orderId]);
+  }, [initialOrder, loadOrder, orderId]);
+
+  useEffect(() => {
+    if (!showingPromptSentAnimation) return;
+    const animationTimer = window.setTimeout(() => setShowingPromptSentAnimation(false), 850);
+    return () => window.clearTimeout(animationTimer);
+  }, [showingPromptSentAnimation]);
 
   useEffect(() => {
     if (order?.status !== 'PENDING_PAYMENT') return;
@@ -133,7 +162,6 @@ export function OrderStatusView({ orderId }: { orderId: string }) {
   const shouldContinuePolling = now <= pollUntil;
   const activeProgress = ['PAID', 'PREPARING', 'READY'].includes(order.status);
   const progressIndex = order.status === 'READY' ? 2 : order.status === 'PREPARING' ? 1 : 0;
-  const progressSteps = ['Received', 'Preparing', 'Ready'];
   const expiryDuration = Math.max(
     1,
     Math.ceil((new Date(order.expires_at).getTime() - new Date(order.created_at).getTime()) / 1_000),
@@ -172,166 +200,25 @@ export function OrderStatusView({ orderId }: { orderId: string }) {
           </p>
           <p className="mt-3 text-xs text-[#64756B]">Order {order.order_no}</p>
         </section>
-      ) : activeProgress ? (
-        <section className="text-center" aria-live="polite">
-          <CheckCircle2 className="w-10 h-10 text-[#1E964F] mx-auto" aria-hidden="true" />
-          <p className="mt-3 text-xs font-semibold uppercase tracking-wide text-[#64756B]">Order {order.order_no}</p>
-          <h1 className="font-display mt-1 text-2xl font-semibold text-[#1B2720]">
-            {order.status === 'PAID' ? 'Payment confirmed' : order.status === 'PREPARING' ? 'Your order is being prepared' : 'Your order is ready'}
-          </h1>
-          <p className="mt-5 text-xs font-semibold uppercase tracking-widest text-[#64756B]">Pickup code</p>
-          <PickupCodeSlots code={order.pickup_code} />
-          <div className="mt-7 grid grid-cols-3 gap-2" aria-label="Order progress">
-            {progressSteps.map((step, index) => {
-              const isComplete = index <= progressIndex;
-              return (
-                <div
-                  key={step}
-                  aria-current={index === progressIndex ? 'step' : undefined}
-                  className={`rounded-lg border px-2 py-2 text-xs font-semibold ${
-                    isComplete
-                      ? 'border-[#B8DCC5] bg-[#EBF6EF] text-[#176B3A]'
-                      : 'border-[#DCE8E0] bg-[#F6F9F7] text-[#7F8F85]'
-                  }`}
-                >
-                  {step}
-                </div>
-              );
-            })}
-          </div>
-          {order.needs_swap && (
-            <p className="mt-5 rounded-lg border border-[#EADBBF] bg-[#FBF6EC] px-4 py-3 text-sm text-[#80541D]">
-              Your order was paid after the food sold out. Your code remains valid for a later pickup.
-            </p>
-          )}
-          <p className="mt-5 text-sm text-[#4A5B51]">Keep this code for pickup.</p>
-        </section>
-      ) : (
-        <section aria-live={isPaymentFailed ? 'polite' : 'off'}>
-          <div className="flex items-center justify-center">
-            <Smartphone className="w-8 h-8 text-[#1E964F]" aria-hidden="true" />
-          </div>
-          <h1 className="font-display mt-3 text-center text-2xl font-semibold text-[#1B2720]">
-            {isPaymentFailed ? 'Payment was not completed' : 'Payment pending'}
-          </h1>
-          {isPaymentFailed ? (
-            <div className="mt-3 rounded-lg border border-[#F0D5D2] bg-[#FCF3F2] px-4 py-3 text-sm text-[#9F3329]">
-              <p className="font-semibold">
-                {order.latestPayment?.result_desc || `The payment was ${order.latestPayment?.status.toLowerCase()}.`}
-              </p>
-              <p className="mt-1">You can try the payment again while the order window is open.</p>
-            </div>
-          ) : (
-            <>
-              <p className="mt-2 text-center text-sm text-[#4A5B51]">
-                Check your phone — enter your M-Pesa PIN to pay. Never enter your PIN on this page.
-              </p>
-              <div className="mt-6 rounded-xl border border-[#DCE8E0] bg-[#F8FAF8] p-4 sm:p-5">
-                <div className="flex items-center justify-between gap-3">
-                  <div>
-                    <p className="text-xs font-medium text-[#64756B]">
-                      {orderSeconds > 0 ? 'Time left to pay' : 'Payment window ended'}
-                    </p>
-                    <p
-                      className={`mt-0.5 font-mono text-lg font-semibold tabular-nums ${
-                        isUrgent ? 'text-[#B7791F]' : 'text-[#1E964F]'
-                      }`}
-                      aria-label={orderSeconds > 0 ? `${displayCountdown(orderSeconds)} remaining` : 'Payment window ended'}
-                      aria-live="off"
-                    >
-                      {displayCountdown(orderSeconds)}{orderSeconds > 0 ? ' remaining' : ''}
-                    </p>
-                  </div>
-                  <div className="text-right">
-                    <p className="text-xs font-medium text-[#64756B]">Confirming M-Pesa PIN on</p>
-                    <p className="mt-0.5 text-sm font-semibold text-[#1B2720]">{order.maskedPhone || 'your phone'}</p>
-                  </div>
-                </div>
-                <div
-                  className="mt-3 h-1.5 overflow-hidden rounded-full bg-[#E4ECE6]"
-                  role="progressbar"
-                  aria-label="Payment window remaining"
-                  aria-valuemin={0}
-                  aria-valuemax={expiryDuration}
-                  aria-valuenow={Math.min(expiryDuration, orderSeconds)}
-                >
-                  <div
-                    className={`h-full rounded-full transition-[width] duration-1000 ease-linear ${
-                      isUrgent ? 'bg-[#D69A37]' : 'bg-[#1E964F]'
-                    }`}
-                    style={{ width: `${remainingRatio * 100}%` }}
-                  />
-                </div>
-
-                <div className="payment-flow mt-7" aria-label="Payment progress">
-                  <span className="payment-flow-rail" aria-hidden="true" />
-                  <span className="payment-flow-beam" aria-hidden="true" />
-                  <ol className="relative flex justify-between">
-                    <li className="flex w-1/3 flex-col items-center text-center">
-                      <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#EBF6EF] text-[#1E964F]">
-                        <Smartphone className="h-3.5 w-3.5" aria-hidden="true" />
-                      </span>
-                      <span className="mt-2 text-xs font-semibold text-[#1B2720]">M-Pesa</span>
-                    </li>
-                    <li className="flex w-1/3 flex-col items-center text-center">
-                      <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#F8FAF8]">
-                        <Circle className="h-5 w-5 text-[#A6B4AA]" aria-hidden="true" />
-                      </span>
-                      <span className="mt-2 text-xs font-medium text-[#64756B]">Confirmed</span>
-                    </li>
-                    <li className="flex w-1/3 flex-col items-center text-center">
-                      <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#F8FAF8]">
-                        <Circle className="h-5 w-5 text-[#A6B4AA]" aria-hidden="true" />
-                      </span>
-                      <span className="mt-2 text-xs font-medium text-[#64756B]">Pickup code</span>
-                    </li>
-                  </ol>
-                </div>
-              </div>
-              <div className="mt-5 text-center">
-                <PickupCodeSlots code={null} pending />
-                <p className="mt-3 min-h-5 text-sm text-[#64756B]" aria-live="polite">
-                  {pendingStatusMessages[statusMessageIndex]}
-                </p>
-              </div>
-            </>
-          )}
-          <OrderReceipt order={order} />
-          {!isPaymentFailed && order.latestPayment && promptSeconds > 0 && (
-            <p className="mt-3 text-center text-xs text-[#64756B]">
-              This phone prompt expires in {displayCountdown(promptSeconds)}.
-            </p>
-          )}
-          {!isPaymentFailed && order.latestPayment?.status === 'INITIATED' && promptSeconds === 0 && orderSeconds > 0 && (
-            <p className="mt-4 text-center text-sm font-medium text-[#4A5B51]">
-              If the request is no longer on your phone, you can resend it.
-            </p>
-          )}
-          {actionError && (
-            <p role="alert" className="mt-4 text-sm text-[#B43E32]">{actionError}</p>
-          )}
-          {orderSeconds > 0 && (isPaymentFailed || promptSeconds === 0) && (
-            <div className="mt-4 flex gap-3">
-                <button
-                  type="button"
-                  onClick={() => void resendPrompt()}
-                  disabled={resending}
-                  className="flex-1 min-h-[44px] rounded-lg bg-[#1E964F] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#146B38] disabled:opacity-60"
-                >
-                  {resending ? 'Trying again…' : isPaymentFailed ? 'Try again' : 'Resend prompt'}
-                </button>
-                {isPaymentFailed && (
-                  <Link
-                    to="/"
-                    className="flex flex-1 items-center justify-center rounded-lg bg-[#EBF6EF] px-4 py-2.5 text-sm font-semibold text-[#1B2720] hover:bg-[#D7ECE0]"
-                  >
-                    Back to menu
-                  </Link>
-                )}
-            </div>
-          )}
-        </section>
-      )}
+      ) : activeProgress || order.status === 'PENDING_PAYMENT' ? (
+        <PaymentProgressPanel
+          order={order}
+          activeProgress={activeProgress}
+          isWaitingForPayment={isWaitingForPayment}
+          isPaymentFailed={isPaymentFailed}
+          showingPromptSentAnimation={showingPromptSentAnimation}
+          orderSeconds={orderSeconds}
+          promptSeconds={promptSeconds}
+          remainingRatio={remainingRatio}
+          expiryDuration={expiryDuration}
+          isUrgent={isUrgent}
+          progressIndex={progressIndex}
+          statusMessage={pendingStatusMessages[statusMessageIndex]}
+          actionError={actionError}
+          resending={resending}
+          onResend={() => void resendPrompt()}
+        />
+      ) : null}
       {order.status === 'PENDING_PAYMENT' && shouldContinuePolling && (
         <p className="sr-only">Checking payment status every 3 seconds.</p>
       )}
@@ -339,6 +226,231 @@ export function OrderStatusView({ orderId }: { orderId: string }) {
         <Link to="/" className="text-sm font-semibold text-[#1E964F] hover:underline">Back to menu</Link>
       </div>
     </StatusShell>
+  );
+}
+
+function PaymentProgressPanel({
+  order,
+  activeProgress,
+  isWaitingForPayment,
+  isPaymentFailed,
+  showingPromptSentAnimation,
+  orderSeconds,
+  promptSeconds,
+  remainingRatio,
+  expiryDuration,
+  isUrgent,
+  progressIndex,
+  statusMessage,
+  actionError,
+  resending,
+  onResend,
+}: {
+  order: OrderStatusData;
+  activeProgress: boolean;
+  isWaitingForPayment: boolean;
+  isPaymentFailed: boolean;
+  showingPromptSentAnimation: boolean;
+  orderSeconds: number;
+  promptSeconds: number;
+  remainingRatio: number;
+  expiryDuration: number;
+  isUrgent: boolean;
+  progressIndex: number;
+  statusMessage: string;
+  actionError: string | null;
+  resending: boolean;
+  onResend: () => void;
+}) {
+  const isConfirmed = activeProgress || order.latestPayment?.status === 'SUCCESS';
+  const flowStage = order.pickup_code ? 2 : isConfirmed ? 1 : 0;
+  const title = isPaymentFailed
+    ? 'Payment was not completed'
+    : isWaitingForPayment
+      ? showingPromptSentAnimation ? 'Sending M-Pesa prompt…' : 'Check your phone'
+      : order.status === 'PREPARING'
+        ? 'Your order is being prepared'
+        : order.status === 'READY'
+          ? 'Your order is ready'
+          : 'Confirmed!';
+  const canRetry = orderSeconds > 0 && (isPaymentFailed || promptSeconds === 0);
+
+  return (
+    <section aria-live={isPaymentFailed ? 'polite' : 'off'}>
+      <div className="flex items-center justify-center">
+        {isConfirmed
+          ? <CheckCircle2 className="h-8 w-8 text-[#1E964F] transition-all duration-300 ease-out" aria-hidden="true" />
+          : <Smartphone className={`h-8 w-8 text-[#1E964F] transition-all duration-300 ease-out ${isWaitingForPayment ? 'animate-pulse' : ''}`} aria-hidden="true" />}
+      </div>
+      <p className="mt-3 text-center text-xs font-semibold uppercase tracking-wide text-[#64756B]">
+        Order #{order.order_no}
+      </p>
+      <h1 className="font-display mt-1 text-center text-2xl font-semibold text-[#1B2720] transition-all duration-300 ease-out">
+        {title}
+      </h1>
+
+      {isPaymentFailed ? (
+        <div className="mt-4 rounded-lg border border-[#F0D5D2] bg-[#FCF3F2] px-4 py-3 text-sm text-[#9F3329]">
+          <p className="font-semibold">
+            {order.latestPayment?.result_desc || `The payment was ${order.latestPayment?.status.toLowerCase()}.`}
+          </p>
+          <p className="mt-1">You can try the payment again while the order window is open.</p>
+        </div>
+      ) : (
+        <>
+          <p className="mt-2 text-center text-sm text-[#4A5B51] transition-all duration-300 ease-out">
+            {isWaitingForPayment
+              ? 'Enter your M-Pesa PIN on your phone to pay. Never enter your PIN on this page.'
+              : 'Your payment is confirmed. Keep your pickup code ready for collection.'}
+          </p>
+
+          {isWaitingForPayment && (
+            <div className="mt-6 rounded-xl border border-[#DCE8E0] bg-[#F8FAF8] p-4 transition-all duration-300 ease-out sm:p-5">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <p className="text-xs font-medium text-[#64756B]">
+                    {orderSeconds > 0 ? 'Time left to pay' : 'Payment window ended'}
+                  </p>
+                  <p
+                    className={`mt-0.5 font-mono text-lg font-semibold tabular-nums transition-all duration-300 ease-out ${
+                      isUrgent ? 'text-[#B7791F]' : 'text-[#1E964F]'
+                    }`}
+                    aria-label={orderSeconds > 0 ? `${displayCountdown(orderSeconds)} remaining` : 'Payment window ended'}
+                    aria-live="off"
+                  >
+                    {displayCountdown(orderSeconds)}{orderSeconds > 0 ? ' remaining' : ''}
+                  </p>
+                </div>
+                <div className="text-right">
+                  <p className="text-xs font-medium text-[#64756B]">Confirming M-Pesa PIN on</p>
+                  <p className="mt-0.5 text-sm font-semibold text-[#1B2720]">{order.maskedPhone || 'your phone'}</p>
+                </div>
+              </div>
+              <div
+                className="mt-3 h-1.5 overflow-hidden rounded-full bg-[#E4ECE6]"
+                role="progressbar"
+                aria-label="Payment window remaining"
+                aria-valuemin={0}
+                aria-valuemax={expiryDuration}
+                aria-valuenow={Math.min(expiryDuration, orderSeconds)}
+              >
+                <div
+                  className={`h-full rounded-full transition-all duration-1000 ease-linear ${
+                    isUrgent ? 'bg-[#D69A37]' : 'bg-[#1E964F]'
+                  }`}
+                  style={{ width: `${remainingRatio * 100}%` }}
+                />
+              </div>
+            </div>
+          )}
+
+          <div className="payment-flow mt-7" aria-label="Payment progress">
+            <span className="payment-flow-rail" aria-hidden="true" />
+            {isWaitingForPayment && <span className="payment-flow-beam" aria-hidden="true" />}
+            <ol className="relative flex justify-between">
+              {['M-Pesa', 'Confirmed!', 'Pickup code'].map((step, index) => {
+                const complete = index < flowStage;
+                const current = index === flowStage;
+                return (
+                  <li key={step} className="flex w-1/3 flex-col items-center text-center">
+                    <span
+                      className={`flex h-6 w-6 items-center justify-center rounded-full transition-all duration-300 ease-out ${
+                        complete || current
+                          ? 'bg-[#EBF6EF] text-[#1E964F]'
+                          : 'bg-[#F8FAF8] text-[#A6B4AA]'
+                      } ${current && isWaitingForPayment ? 'motion-safe:animate-pulse' : ''}`}
+                    >
+                      {complete
+                        ? <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                        : current && index === 0
+                          ? <span className="h-2.5 w-2.5 rounded-full bg-current" aria-hidden="true" />
+                          : current
+                            ? <span className="h-2.5 w-2.5 rounded-full bg-current" aria-hidden="true" />
+                            : <Circle className="h-5 w-5" aria-hidden="true" />}
+                    </span>
+                    <span className={`mt-2 text-xs transition-all duration-300 ease-out ${
+                      complete || current ? 'font-semibold text-[#1B2720]' : 'font-medium text-[#64756B]'
+                    }`}>
+                      {step}
+                    </span>
+                  </li>
+                );
+              })}
+            </ol>
+          </div>
+
+          <div className="mt-5 text-center transition-all duration-300 ease-out">
+            <p className="text-xs font-semibold uppercase tracking-widest text-[#64756B]">Pickup code</p>
+            <PickupCodeSlots code={order.pickup_code} pending={isWaitingForPayment} />
+            {isWaitingForPayment && (
+              <p className="mt-3 min-h-5 text-sm text-[#64756B] transition-all duration-300 ease-out" aria-live="polite">
+                {statusMessage}
+              </p>
+            )}
+          </div>
+
+          {activeProgress && (
+            <div className="mt-7 grid grid-cols-3 gap-2" aria-label="Order progress">
+              {progressSteps.map((step, index) => {
+                const isComplete = index <= progressIndex;
+                return (
+                  <div
+                    key={step}
+                    aria-current={index === progressIndex ? 'step' : undefined}
+                    className={`rounded-lg border px-2 py-2 text-xs font-semibold transition-all duration-300 ease-out ${
+                      isComplete
+                        ? 'border-[#B8DCC5] bg-[#EBF6EF] text-[#176B3A]'
+                        : 'border-[#DCE8E0] bg-[#F6F9F7] text-[#7F8F85]'
+                    }`}
+                  >
+                    {step}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          {order.needs_swap && (
+            <p className="mt-5 rounded-lg border border-[#EADBBF] bg-[#FBF6EC] px-4 py-3 text-sm text-[#80541D]">
+              Your order was paid after the food sold out. Your code remains valid for a later pickup.
+            </p>
+          )}
+          {activeProgress && <p className="mt-5 text-sm text-[#4A5B51]">Keep this code for pickup.</p>}
+        </>
+      )}
+
+      <OrderReceipt order={order} />
+      {!isPaymentFailed && order.latestPayment && promptSeconds > 0 && isWaitingForPayment && (
+        <p className="mt-3 text-center text-xs text-[#64756B]">
+          This phone prompt expires in {displayCountdown(promptSeconds)}.
+        </p>
+      )}
+      {!isPaymentFailed && order.latestPayment?.status === 'INITIATED' && promptSeconds === 0 && orderSeconds > 0 && (
+        <p className="mt-4 text-center text-sm font-medium text-[#4A5B51]">
+          If the request is no longer on your phone, you can resend it.
+        </p>
+      )}
+      {actionError && <p role="alert" className="mt-4 text-sm text-[#B43E32]">{actionError}</p>}
+      {canRetry && (
+        <div className="mt-4 flex gap-3">
+          <button
+            type="button"
+            onClick={onResend}
+            disabled={resending}
+            className="min-h-[44px] flex-1 rounded-lg bg-[#1E964F] px-4 py-2.5 text-sm font-semibold text-white transition-all duration-300 ease-out hover:bg-[#146B38] disabled:opacity-60"
+          >
+            {resending ? 'Trying again…' : isPaymentFailed ? 'Try again' : 'Resend prompt'}
+          </button>
+          {isPaymentFailed && (
+            <Link
+              to="/"
+              className="flex flex-1 items-center justify-center rounded-lg bg-[#EBF6EF] px-4 py-2.5 text-sm font-semibold text-[#1B2720] hover:bg-[#D7ECE0]"
+            >
+              Back to menu
+            </Link>
+          )}
+        </div>
+      )}
+    </section>
   );
 }
 

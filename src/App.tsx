@@ -20,6 +20,7 @@ import {
   type AdminOrderRow,
   type AdminPaymentRow,
   type MenuItemInput,
+  type OrderStatusData,
   type StaffDirectoryEntry,
 } from './lib/api';
 import { OrderStatusView } from './components/OrderStatusView';
@@ -55,6 +56,7 @@ export default function App() {
   const [menuLoading, setMenuLoading] = useState(true);
   const [menuError, setMenuError] = useState<string | null>(null);
   const [orders, setOrders] = useState<Order[]>([]);
+  const [freshOrderSnapshot, setFreshOrderSnapshot] = useState<OrderStatusData | null>(null);
   const [tray, setTray] = useState<Record<string, number>>({});
   const [mobileTrayOpen, setMobileTrayOpen] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState(true);
@@ -803,7 +805,12 @@ export default function App() {
 
   if (location.pathname.startsWith('/orders/')) {
     const orderId = location.pathname.slice('/orders/'.length).split('/')[0];
-    return <OrderStatusView orderId={orderId} />;
+    return (
+      <OrderStatusView
+        orderId={orderId}
+        initialOrder={freshOrderSnapshot?.id === orderId ? freshOrderSnapshot : null}
+      />
+    );
   }
 
   return (
@@ -870,7 +877,10 @@ export default function App() {
             onUpdateTrayItem={handleUpdateTrayItem}
             onClearTray={handleClearTray}
             onPlaceOrder={handlePlaceOrder}
-            onOrderStarted={(orderId) => navigate(`/orders/${orderId}`)}
+            onOrderStarted={(order) => {
+              setFreshOrderSnapshot(order);
+              navigate(`/orders/${order.id}`);
+            }}
             mobileTrayOpen={mobileTrayOpen}
             onCloseMobileTray={() => setMobileTrayOpen(false)}
           />
