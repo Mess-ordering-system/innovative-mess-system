@@ -1,4 +1,3 @@
-import { RotateCcw } from 'lucide-react';
 import type { MenuItem } from '../../types';
 
 interface InventoryPanelProps {
@@ -6,7 +5,6 @@ interface InventoryPanelProps {
   lowStockThreshold: number;
   onRestock: (itemId: string, addQty: number) => void;
   onSetStock: (itemId: string, initialStock: number) => void;
-  onResetSoldCounts: () => void;
 }
 
 export function InventoryPanel({
@@ -14,7 +12,6 @@ export function InventoryPanel({
   lowStockThreshold,
   onRestock,
   onSetStock,
-  onResetSoldCounts,
 }: InventoryPanelProps) {
   const lowCount = menu.filter(
     (m) => Math.max(0, m.initialStock - m.soldCount) <= lowStockThreshold
@@ -32,14 +29,6 @@ export function InventoryPanel({
             {lowStockThreshold}).
           </p>
         </div>
-        <button
-          type="button"
-          onClick={onResetSoldCounts}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-semibold text-[#188043] bg-[#EBF6EF] hover:bg-[#D7ECE0] rounded-lg cursor-pointer"
-        >
-          <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-          <span>Reset Daily Sold Counts</span>
-        </button>
       </div>
 
       <div className="card-soft overflow-hidden">

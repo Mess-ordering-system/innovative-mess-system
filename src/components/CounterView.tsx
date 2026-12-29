@@ -57,6 +57,7 @@ export function CounterView({
 }: CounterViewProps) {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [adminEditorOpen, setAdminEditorOpen] = useState(false);
+  const [menuBusyId, setMenuBusyId] = useState<string | null>(null);
   const [pickupCode, setPickupCode] = useState('');
   const [pickupOrder, setPickupOrder] = useState<PickupOrder | null>(null);
   const [pickupBusy, setPickupBusy] = useState(false);
@@ -175,6 +176,33 @@ export function CounterView({
       setNewDesc('');
     } catch (err) {
       setAdminError(err instanceof Error ? err.message : 'Could not add dish');
+    }
+  };
+
+  const handleUpdateDish = async (
+    itemId: string,
+    updates: Parameters<CounterViewProps['onUpdateMenuItem']>[1]
+  ) => {
+    setAdminError(null);
+    setMenuBusyId(itemId);
+    try {
+      await onUpdateMenuItem(itemId, updates);
+    } catch (error) {
+      setAdminError(error instanceof Error ? error.message : 'Could not save this dish.');
+    } finally {
+      setMenuBusyId(null);
+    }
+  };
+
+  const handleArchiveDish = async (itemId: string) => {
+    setAdminError(null);
+    setMenuBusyId(itemId);
+    try {
+      await onDeleteMenuItem(itemId);
+    } catch (error) {
+      setAdminError(error instanceof Error ? error.message : 'Could not archive this dish.');
+    } finally {
+      setMenuBusyId(null);
     }
   };
 
@@ -424,7 +452,7 @@ export function CounterView({
                             onBlur={(e) => {
                               const val = e.target.value.trim();
                               if (val && val !== item.name) {
-                                onUpdateMenuItem(item.id, { name: val });
+                                void handleUpdateDish(item.id, { name: val });
                               }
                             }}
                             className="w-full min-w-[160px] px-3 py-1.5 text-sm border border-[#D2E4D9] rounded-lg bg-[#FAFDFB] text-[#1B2720] focus:outline-none focus:bg-white focus:border-[#1E964F]"
@@ -434,7 +462,7 @@ export function CounterView({
                           <select
                             value={item.category}
                             onChange={(e) =>
-                              onUpdateMenuItem(item.id, {
+                              void handleUpdateDish(item.id, {
                                 category: e.target.value as MenuCategory,
                               })
                             }
@@ -453,7 +481,7 @@ export function CounterView({
                             onBlur={(e) => {
                               const val = Number(e.target.value);
                               if (Number.isFinite(val) && val > 0 && val !== item.price) {
-                                onUpdateMenuItem(item.id, { price: val });
+                                void handleUpdateDish(item.id, { price: val });
                               }
                             }}
                             className="w-24 text-right font-mono px-3 py-1.5 text-sm border border-[#D2E4D9] rounded-lg bg-[#FAFDFB] text-[#1B2720] focus:outline-none focus:bg-white focus:border-[#1E964F] tabular-nums"
@@ -471,7 +499,7 @@ export function CounterView({
                                 val >= item.soldCount &&
                                 val !== item.initialStock
                               ) {
-                                onUpdateMenuItem(item.id, { initialStock: val });
+                                void handleUpdateDish(item.id, { initialStock: val });
                               }
                             }}
                             className="w-24 text-right font-mono px-3 py-1.5 text-sm border border-[#D2E4D9] rounded-lg bg-[#FAFDFB] text-[#1B2720] focus:outline-none focus:bg-white focus:border-[#1E964F] tabular-nums"
@@ -480,8 +508,9 @@ export function CounterView({
                         <td className="py-2.5 pl-3 text-right">
                           <button
                             type="button"
-                            onClick={() => onDeleteMenuItem(item.id)}
+                            onClick={() => void handleArchiveDish(item.id)}
                             aria-label={`Delete ${item.name}`}
+                            disabled={menuBusyId === item.id}
                             className="p-2 text-[#64756B] hover:text-[#B43E32] rounded-lg transition-colors cursor-pointer"
                           >
                             <Trash2 className="w-4 h-4" aria-hidden="true" />

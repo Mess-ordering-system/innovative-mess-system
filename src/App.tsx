@@ -7,7 +7,21 @@ import { KitchenView } from './components/KitchenView';
 import { AdminView } from './components/AdminView';
 import { LoginGate, LoginModal } from './components/LoginGate';
 import { TopBar, type StationView } from './components/TopBar';
-import { createOrder, fetchMenuItems } from './lib/api';
+import {
+  archiveMenuItem,
+  createMenuItem,
+  createOrder,
+  fetchAdminMenuItems,
+  fetchAdminOrders,
+  fetchAdminPayments,
+  fetchMenuItems,
+  fetchStaffDirectory,
+  updateMenuItem,
+  type AdminOrderRow,
+  type AdminPaymentRow,
+  type MenuItemInput,
+  type StaffDirectoryEntry,
+} from './lib/api';
 import { OrderStatusView } from './components/OrderStatusView';
 import { getSupabaseClient } from './lib/supabase';
 import { DEFAULT_ROLES, DEFAULT_SETTINGS, INITIAL_CATEGORIES } from './data/seed';
@@ -15,15 +29,12 @@ import type {
   ActivityLog,
   ActiveTraySession,
   AuthRole,
-  Category,
-  MenuCategory,
   MenuItem,
   NotificationItem,
   Order,
   PaymentRecord,
   PermissionSet,
   RoleDefinition,
-  StaffUser,
   SystemSettings,
 } from './types';
 import { playChime } from './utils/format';
@@ -40,6 +51,7 @@ export default function App() {
   const location = useLocation();
   const [activeView, setActiveView] = useState<StationView>('customer');
   const [menu, setMenu] = useState<MenuItem[]>([]);
+  const [adminMenu, setAdminMenu] = useState<MenuItem[]>([]);
   const [menuLoading, setMenuLoading] = useState(true);
   const [menuError, setMenuError] = useState<string | null>(null);
   const [orders, setOrders] = useState<Order[]>([]);
@@ -49,17 +61,25 @@ export default function App() {
   const [signedInRole, setSignedInRole] = useState<AuthRole | 'student' | null>(null);
   const [customerName, setCustomerName] = useState<string | null>(null);
   const [adminName, setAdminName] = useState('Administrator');
-  const [adminCategories, setAdminCategories] = useState<Category[]>(INITIAL_CATEGORIES);
   const [adminSettings, setAdminSettings] = useState<SystemSettings>(DEFAULT_SETTINGS);
-  const [adminStaff, setAdminStaff] = useState<StaffUser[]>([]);
   const [adminRoles, setAdminRoles] = useState<RoleDefinition[]>(DEFAULT_ROLES);
   const [adminNotifications, setAdminNotifications] = useState<NotificationItem[]>([]);
   const [adminActivityLogs, setAdminActivityLogs] = useState<ActivityLog[]>([]);
-  const [payments, setPayments] = useState<PaymentRecord[]>([]);
+  const [adminPayments, setAdminPayments] = useState<AdminPaymentRow[]>([]);
+  const [adminPaymentsLoading, setAdminPaymentsLoading] = useState(false);
+  const [adminPaymentsError, setAdminPaymentsError] = useState<string | null>(null);
+  const [adminOrders, setAdminOrders] = useState<AdminOrderRow[]>([]);
+  const [adminOrdersLoading, setAdminOrdersLoading] = useState(false);
+  const [adminOrdersError, setAdminOrdersError] = useState<string | null>(null);
+  const [staffDirectory, setStaffDirectory] = useState<StaffDirectoryEntry[]>([]);
+  const [staffDirectoryLoading, setStaffDirectoryLoading] = useState(false);
+  const [staffDirectoryError, setStaffDirectoryError] = useState<string | null>(null);
   const [dailySummary, setDailySummary] = useState<{
     paid_orders: number;
     sales_kes: number;
     late_paid_waiting: number;
+    collected_orders: number;
+    pending_orders: number;
   } | null>(null);
   const [dailySummaryLoading, setDailySummaryLoading] = useState(false);
   const [dailySummaryError, setDailySummaryError] = useState<string | null>(null);
@@ -68,12 +88,134 @@ export default function App() {
   const soundEnabledRef = useRef(soundEnabled);
   soundEnabledRef.current = soundEnabled;
 
+  const reportPayments = useMemo<PaymentRecord[]>(
+    () =>
+      adminPayments.map((payment) => ({
+        id: payment.id,
+        orderId: '',
+        ticketNumber: Number.parseInt(payment.orderNo.replace(/\D/g, ''), 10) || 0,
+        customerName: payment.customerName,
+        phoneMasked: payment.phoneMasked,
+        mpesaRef: payment.mpesaRef,
+        amount: payment.amount,
+        method: 'M-Pesa',
+        status: payment.status,
+        createdAt: payment.createdAt,
+      })),
+    [adminPayments]
+  );
+
+  const refreshDailySummary = useCallback(async () => {
+    setDailySummaryLoading(true);
+    setDailySummaryError(null);
+    try {
+      const startOfDay = new Date();
+      startOfDay.setUTCHours(0, 0, 0, 0);
+      const endOfDay = new Date(startOfDay);
+      endOfDay.setDate(endOfDay.getDate() + 1);
+      const supabase = getSupabaseClient();
+      const [summaryResult, ordersResult] = await Promise.all([
+        supabase
+          .from('daily_summary')
+          .select('paid_orders, sales_kes, late_paid_waiting')
+          .gte('day', startOfDay.toISOString())
+          .lt('day', endOfDay.toISOString())
+          .maybeSingle(),
+        supabase
+          .from('orders')
+          .select('status')
+          .gte('created_at', startOfDay.toISOString())
+          .lt('created_at', endOfDay.toISOString()),
+      ]);
+
+      if (summaryResult.error || ordersResult.error) {
+        throw new Error(
+          summaryResult.error?.message ?? ordersResult.error?.message ?? 'Could not load today’s totals.'
+        );
+      }
+      const todayOrders = ordersResult.data ?? [];
+      setDailySummary({
+        paid_orders: todayOrders.filter((order) =>
+          ['PAID', 'PREPARING', 'READY'].includes(order.status)
+        ).length,
+        collected_orders: todayOrders.filter((order) => order.status === 'COLLECTED').length,
+        pending_orders: todayOrders.filter((order) => order.status === 'PENDING_PAYMENT').length,
+        sales_kes: summaryResult.data?.sales_kes ?? 0,
+        late_paid_waiting: summaryResult.data?.late_paid_waiting ?? 0,
+      });
+    } catch (error) {
+      setDailySummaryError(error instanceof Error ? error.message : 'Could not load today’s totals.');
+    } finally {
+      setDailySummaryLoading(false);
+    }
+  }, []);
+
+  const refreshAdminOrders = useCallback(async () => {
+    setAdminOrdersLoading(true);
+    try {
+      setAdminOrders(await fetchAdminOrders());
+      setAdminOrdersError(null);
+    } catch (error) {
+      setAdminOrdersError(error instanceof Error ? error.message : 'Could not load recent orders.');
+    } finally {
+      setAdminOrdersLoading(false);
+    }
+  }, []);
+
+  const refreshAdminPayments = useCallback(async () => {
+    setAdminPaymentsLoading(true);
+    try {
+      setAdminPayments(await fetchAdminPayments());
+      setAdminPaymentsError(null);
+    } catch (error) {
+      setAdminPaymentsError(error instanceof Error ? error.message : 'Could not load payments.');
+    } finally {
+      setAdminPaymentsLoading(false);
+    }
+  }, []);
+
+  const refreshStaffDirectory = useCallback(async () => {
+    setStaffDirectoryLoading(true);
+    try {
+      setStaffDirectory(await fetchStaffDirectory());
+      setStaffDirectoryError(null);
+    } catch (error) {
+      setStaffDirectoryError(error instanceof Error ? error.message : 'Could not load the staff directory.');
+    } finally {
+      setStaffDirectoryLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     if (location.pathname.startsWith('/orders/')) return;
     if (location.pathname === '/kitchen') setActiveView('kitchen');
     else if (location.pathname === '/counter') setActiveView('counter');
     else setActiveView('customer');
   }, [location.pathname]);
+
+  useEffect(() => {
+    if (location.pathname !== '/admin' || signedInRole !== 'admin') {
+      setAdminMenu([]);
+      return;
+    }
+
+    let active = true;
+    const refresh = () => {
+      void fetchAdminMenuItems()
+        .then((items) => {
+          if (active) setAdminMenu(items);
+        })
+        .catch((error: unknown) => {
+          if (active) setMenuError(error instanceof Error ? error.message : 'Could not load admin menu items.');
+        });
+    };
+    refresh();
+    const intervalId = window.setInterval(refresh, 30_000);
+    return () => {
+      active = false;
+      window.clearInterval(intervalId);
+    };
+  }, [location.pathname, signedInRole]);
 
   useEffect(() => {
     let active = true;
@@ -141,6 +283,13 @@ export default function App() {
             .catch((error: unknown) => {
               setMenuError(error instanceof Error ? error.message : 'Could not refresh the menu.');
             });
+          if (location.pathname === '/admin' && signedInRole === 'admin') {
+            void fetchAdminMenuItems()
+              .then(setAdminMenu)
+              .catch((error: unknown) => {
+                setMenuError(error instanceof Error ? error.message : 'Could not refresh admin menu items.');
+              });
+          }
         }
       )
       .subscribe((status) => {
@@ -152,59 +301,58 @@ export default function App() {
     return () => {
       void supabase.removeChannel(channel);
     };
-  }, []);
+  }, [location.pathname, signedInRole]);
 
   useEffect(() => {
     if (location.pathname !== '/admin' || signedInRole !== 'admin') {
       setDailySummary(null);
       setDailySummaryError(null);
       setDailySummaryLoading(false);
+      setAdminOrders([]);
+      setAdminOrdersError(null);
+      setAdminOrdersLoading(false);
+      setAdminPayments([]);
+      setAdminPaymentsError(null);
+      setAdminPaymentsLoading(false);
+      setStaffDirectory([]);
+      setStaffDirectoryError(null);
+      setStaffDirectoryLoading(false);
       return;
     }
 
-    let active = true;
-    const loadDailySummary = async () => {
-      setDailySummaryLoading(true);
-      const startOfDay = new Date();
-      startOfDay.setUTCHours(0, 0, 0, 0);
-      const endOfDay = new Date(startOfDay);
-      endOfDay.setDate(endOfDay.getDate() + 1);
-      const { data, error } = await getSupabaseClient()
-        .from('daily_summary')
-        .select('paid_orders, sales_kes, late_paid_waiting')
-        .gte('day', startOfDay.toISOString())
-        .lt('day', endOfDay.toISOString())
-        .maybeSingle();
-
-      if (!active) return;
-      if (error) {
-        setDailySummaryError(error.message);
-      } else {
-        setDailySummary({
-          paid_orders: data?.paid_orders ?? 0,
-          sales_kes: data?.sales_kes ?? 0,
-          late_paid_waiting: data?.late_paid_waiting ?? 0,
-        });
-        setDailySummaryError(null);
-      }
-      setDailySummaryLoading(false);
-    };
-
-    void loadDailySummary();
+    void refreshDailySummary();
+    void refreshAdminOrders();
+    void refreshAdminPayments();
+    void refreshStaffDirectory();
     const channel = getSupabaseClient()
       .channel('admin-daily-summary')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'orders' }, () => {
-        void loadDailySummary();
+        void refreshDailySummary();
+        void refreshAdminOrders();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'payments' }, () => {
+        void refreshAdminOrders();
+        void refreshAdminPayments();
       })
       .subscribe();
-    const refreshTimer = window.setInterval(() => void loadDailySummary(), 30_000);
+    const refreshTimer = window.setInterval(() => {
+      void refreshDailySummary();
+      void refreshAdminOrders();
+      void refreshAdminPayments();
+    }, 30_000);
 
     return () => {
-      active = false;
       window.clearInterval(refreshTimer);
       void getSupabaseClient().removeChannel(channel);
     };
-  }, [location.pathname, signedInRole]);
+  }, [
+    location.pathname,
+    signedInRole,
+    refreshDailySummary,
+    refreshAdminOrders,
+    refreshAdminPayments,
+    refreshStaffDirectory,
+  ]);
 
   const isStaffUnlocked = signedInRole === 'staff' || signedInRole === 'admin';
   const isAdminUnlocked = signedInRole === 'admin';
@@ -343,7 +491,7 @@ export default function App() {
   }, [navigate]);
 
   const handleToggleSoldOut = useCallback(async (itemId: string) => {
-    const item = menu.find((entry) => entry.id === itemId);
+    const item = adminMenu.find((entry) => entry.id === itemId) ?? menu.find((entry) => entry.id === itemId);
     if (!item) throw new Error('Menu item no longer exists.');
     const soldOut = !item.soldOut;
     const { error } = await getSupabaseClient()
@@ -364,7 +512,20 @@ export default function App() {
           : entry
       )
     );
-  }, [menu]);
+    setAdminMenu((current) =>
+      current.map((entry) =>
+        entry.id === itemId
+          ? {
+              ...entry,
+              soldOut,
+              availableStock: soldOut ? 0 : entry.stockTracked
+                ? Math.max(0, entry.initialStock - entry.soldCount)
+                : Number.MAX_SAFE_INTEGER,
+            }
+          : entry
+      )
+    );
+  }, [adminMenu, menu]);
 
   const handleToggleItemReady = useCallback(async (orderId: string, itemId: string) => {
     setOrders((prev) =>
@@ -438,65 +599,71 @@ export default function App() {
   }, []);
 
   const handleCreateMenuItem = useCallback(
-    async (payload: {
-      name: string;
-      category: MenuCategory;
-      price: number;
-      initialStock: number;
-      description: string;
-    }) => {
-      const name = payload.name.trim();
-      if (!name) throw new Error('Dish name is required.');
-      const newItem: MenuItem = {
-        id: `dish-${Date.now().toString(36)}`,
-        name,
-        category: payload.category,
-        description: payload.description.trim() || 'Freshly prepared daily in our kitchen.',
-        price: Math.max(1, Math.round(payload.price)),
-        initialStock: Math.max(0, Math.round(payload.initialStock)),
-        soldCount: 0,
-        availableStock: Math.max(0, Math.round(payload.initialStock)),
-        stockTracked: true,
-        soldOut: false,
-        imageUrl: '/assets/images/kenyan_githeri_1794905145815.jpg',
-      };
-      setMenu((prev) => [...prev, newItem]);
+    async (payload: MenuItemInput) => {
+      const newItem = await createMenuItem(payload);
+      setAdminMenu((prev) => [...prev, newItem].sort((a, b) => a.name.localeCompare(b.name)));
+      if (newItem.isAvailable) {
+        setMenu((prev) => [...prev, newItem].sort((a, b) => a.name.localeCompare(b.name)));
+      }
     },
     []
   );
 
   const handleUpdateMenuItem = useCallback(
-    async (
-      itemId: string,
-      payload: {
-        name?: string;
-        category?: MenuCategory;
-        price?: number;
-        initialStock?: number;
-      }
-    ) => {
-      setMenu((prev) =>
-        prev.map((dish) => {
-          if (dish.id !== itemId) return dish;
-          const initialStock =
-            payload.initialStock !== undefined
-              ? Math.max(dish.soldCount, Math.round(payload.initialStock))
-              : dish.initialStock;
-          return {
-            ...dish,
-            name: payload.name?.trim() || dish.name,
-            category: payload.category ?? dish.category,
-            price: payload.price !== undefined ? Math.max(1, Math.round(payload.price)) : dish.price,
-            initialStock,
-            availableStock: Math.max(0, initialStock - dish.soldCount),
+    async (itemId: string, updates: Partial<MenuItemInput>) => {
+      const existing = adminMenu.find((item) => item.id === itemId) ?? menu.find((item) => item.id === itemId);
+      if (!existing) throw new Error('Menu item no longer exists.');
+      const updatedItem = await updateMenuItem(itemId, {
+        name: updates.name ?? existing.name,
+        category: updates.category ?? existing.category,
+        description: updates.description ?? existing.description,
+        price: updates.price ?? existing.price,
+        initialStock: updates.initialStock ?? existing.initialStock,
+        isAvailable: updates.isAvailable ?? existing.isAvailable ?? true,
+        imageUrl: updates.imageUrl ?? existing.imageUrl,
+        soldOut: existing.soldOut,
+      });
+      if (!updatedItem.isAvailable) {
+        setMenu((current) => current.filter((item) => item.id !== itemId));
+        setTray((current) => {
+          if (!(itemId in current)) return current;
+          const next = { ...current };
+          delete next[itemId];
+          return next;
+        });
+      } else {
+        setMenu((current) => {
+          const previous = current.find((item) => item.id === itemId);
+          const nextItem = {
+            ...updatedItem,
+            soldCount: previous?.soldCount ?? existing.soldCount,
+            availableStock: updatedItem.soldOut
+              ? 0
+              : updatedItem.stockTracked
+                ? Math.max(0, updatedItem.initialStock - (previous?.soldCount ?? existing.soldCount))
+                : Number.MAX_SAFE_INTEGER,
           };
-        })
+          return previous
+            ? current.map((item) => item.id === itemId ? nextItem : item)
+            : [...current, nextItem].sort((a, b) => a.name.localeCompare(b.name));
+        });
+      }
+      setAdminMenu((current) =>
+        current.map((item) =>
+          item.id === itemId
+            ? { ...updatedItem, soldCount: item.soldCount }
+            : item
+        )
       );
     },
-    []
+    [adminMenu, menu]
   );
 
   const handleDeleteMenuItem = useCallback(async (itemId: string) => {
+    await archiveMenuItem(itemId);
+    setAdminMenu((current) =>
+      current.map((dish) => dish.id === itemId ? { ...dish, isAvailable: false } : dish)
+    );
     setMenu((prev) => prev.filter((dish) => dish.id !== itemId));
     setTray((prev) => {
       if (!(itemId in prev)) return prev;
@@ -534,11 +701,19 @@ export default function App() {
         dailySummary={dailySummary}
         dailySummaryLoading={dailySummaryLoading}
         dailySummaryError={dailySummaryError}
-        menu={menuWithStock}
-        categories={adminCategories}
+        adminOrders={adminOrders}
+        adminOrdersLoading={adminOrdersLoading}
+        adminOrdersError={adminOrdersError}
+        staffDirectory={staffDirectory}
+        staffDirectoryLoading={staffDirectoryLoading}
+        staffDirectoryError={staffDirectoryError}
+        menu={adminMenu}
+        categories={INITIAL_CATEGORIES}
         orders={orders}
-        payments={payments}
-        staff={adminStaff}
+        payments={reportPayments}
+        adminPayments={adminPayments}
+        adminPaymentsLoading={adminPaymentsLoading}
+        adminPaymentsError={adminPaymentsError}
         roles={adminRoles}
         notifications={adminNotifications}
         activityLogs={adminActivityLogs}
@@ -553,69 +728,24 @@ export default function App() {
           }
         }}
         onLogout={handleLogout}
-        onAddMenuItem={(item) => {
-          void handleCreateMenuItem({
-            name: item.name,
-            category: item.category,
-            price: item.price,
-            initialStock: item.initialStock,
-            description: item.description,
-          });
-        }}
-        onUpdateMenuItem={(itemId, updates) => {
-          setMenu((current) =>
-            current.map((item) =>
-              item.id === itemId
-                ? {
-                    ...item,
-                    ...updates,
-                    availableStock: updates.isAvailable === false || item.soldOut
-                      ? 0
-                      : item.stockTracked
-                        ? Math.max(0, (updates.initialStock ?? item.initialStock) - item.soldCount)
-                        : Number.MAX_SAFE_INTEGER,
-                  }
-                : item
-            )
-          );
-        }}
+        onAddMenuItem={handleCreateMenuItem}
+        onUpdateMenuItem={handleUpdateMenuItem}
         onToggleSoldOut={handleToggleSoldOut}
         onDeleteMenuItem={handleDeleteMenuItem}
-        onAddCategory={(name) => {
-          setAdminCategories((current) => [
-            ...current,
-            { id: crypto.randomUUID(), name, sortOrder: current.length + 1, isActive: true },
-          ]);
-        }}
-        onUpdateCategory={(id, updates) => {
-          setAdminCategories((current) =>
-            current.map((category) => category.id === id ? { ...category, ...updates } : category)
-          );
-        }}
-        onDeleteCategory={(id) => {
-          setAdminCategories((current) => current.filter((category) => category.id !== id));
-        }}
         onResetMenu={() => {
-          void fetchMenuItems().then(setMenu).catch((error: unknown) => {
-            setMenuError(error instanceof Error ? error.message : 'Could not refresh the menu.');
-          });
+          void Promise.all([fetchMenuItems(), fetchAdminMenuItems()])
+            .then(([activeItems, allItems]) => {
+              setMenu(activeItems);
+              setAdminMenu(allItems);
+            })
+            .catch((error: unknown) => {
+              setMenuError(error instanceof Error ? error.message : 'Could not refresh the menu.');
+            });
         }}
-        onToggleOrderItemReady={(orderId, itemId) => {
-          void handleToggleItemReady(orderId, itemId);
-        }}
-        onUpdateOrderStatus={(orderId, nextStatus) => {
-          setOrders((current) => current.map((order) =>
-            order.id === orderId ? { ...order, orderStatus: nextStatus } : order
-          ));
-        }}
-        onDeleteOrder={(orderId) => {
-          setOrders((current) => current.filter((order) => order.id !== orderId));
-        }}
-        onUpdatePaymentStatus={(paymentId, status) => {
-          setPayments((current) => current.map((payment) =>
-            payment.id === paymentId ? { ...payment, status } : payment
-          ));
-        }}
+        onRefreshDailySummary={() => void refreshDailySummary()}
+        onRefreshAdminOrders={() => void refreshAdminOrders()}
+        onRefreshAdminPayments={() => void refreshAdminPayments()}
+        onRefreshStaffDirectory={() => void refreshStaffDirectory()}
         onRestockItem={(itemId, addQty) => {
           void handleUpdateMenuItem(itemId, {
             initialStock: (menu.find((item) => item.id === itemId)?.initialStock ?? 0) + addQty,
@@ -623,23 +753,6 @@ export default function App() {
         }}
         onSetItemStock={(itemId, initialStock) => {
           void handleUpdateMenuItem(itemId, { initialStock });
-        }}
-        onResetSoldCounts={() => {
-          setMenu((current) => current.map((item) => ({ ...item, soldCount: 0 })));
-        }}
-        onAddStaff={(member) => {
-          setAdminStaff((current) => [
-            ...current,
-            { ...member, id: crypto.randomUUID(), addedAt: new Date().toISOString() },
-          ]);
-        }}
-        onUpdateStaff={(id, updates) => {
-          setAdminStaff((current) =>
-            current.map((member) => member.id === id ? { ...member, ...updates } : member)
-          );
-        }}
-        onDeleteStaff={(id) => {
-          setAdminStaff((current) => current.filter((member) => member.id !== id));
         }}
         onTogglePermission={(roleId, permKey: keyof PermissionSet) => {
           setAdminRoles((current) => current.map((role) =>
@@ -776,7 +889,13 @@ export default function App() {
             menu={menuWithStock}
             orders={orders}
             onLogout={handleLogout}
-            onCreateMenuItem={handleCreateMenuItem}
+            onCreateMenuItem={(item) =>
+              handleCreateMenuItem({
+                ...item,
+                isAvailable: true,
+                imageUrl: '/assets/images/kenyan_githeri_1794905145815.jpg',
+              })
+            }
             onUpdateMenuItem={handleUpdateMenuItem}
             onDeleteMenuItem={handleDeleteMenuItem}
             onMarkPickedUp={handleMarkPickedUp}
