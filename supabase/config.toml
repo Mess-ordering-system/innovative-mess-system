@@ -4,6 +4,18 @@ verify_jwt = false
 [functions.get-order]
 verify_jwt = false
 
+[functions.invite-staff]
+verify_jwt = true
+
+[functions.list-staff]
+verify_jwt = true
+
+[functions.verify-code]
+verify_jwt = true
+
+[functions.send-sms]
+verify_jwt = true
+
 [functions.mpesa-callback]
 verify_jwt = false
 

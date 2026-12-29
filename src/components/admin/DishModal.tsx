@@ -20,7 +20,7 @@ interface DishModalProps {
       imageUrl: string;
     },
     editingId: string | null
-  ) => void;
+  ) => Promise<void>;
 }
 
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // 5 MB raw file limit
@@ -64,6 +64,7 @@ function compressImageToDataUrl(file: File): Promise<string> {
 
 export function DishModal({ open, editingItem, categories, onClose, onSave }: DishModalProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const saveInFlight = useRef(false);
 
   const [name, setName] = useState('');
   const [category, setCategory] = useState<MenuCategory>(categories[0]?.name ?? 'Mains');
@@ -76,6 +77,7 @@ export function DishModal({ open, editingItem, categories, onClose, onSave }: Di
   const [dragActive, setDragActive] = useState(false);
   const [imgBroken, setImgBroken] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -134,22 +136,27 @@ export function DishModal({ open, editingItem, categories, onClose, onSave }: Di
     void handleFile(e.dataTransfer.files?.[0]);
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saveInFlight.current) return;
     const cleanName = name.trim();
     if (!cleanName) {
       setError('Dish name is required.');
       return;
     }
-    const parsedPrice = Number(price);
-    if (!Number.isFinite(parsedPrice) || parsedPrice < 1) {
+    const enteredPrice = Number(price);
+    if (!Number.isFinite(enteredPrice) || enteredPrice < 1) {
       setError('Price must be at least KES 1.');
       return;
     }
+    const parsedPrice = Math.round(enteredPrice);
     const parsedStock = Math.max(0, Math.round(Number(stock) || 0));
 
-    onSave(
-      {
+    saveInFlight.current = true;
+    setSaving(true);
+    setError(null);
+    try {
+      await onSave({
         name: cleanName,
         category,
         description: description.trim(),
@@ -157,16 +164,22 @@ export function DishModal({ open, editingItem, categories, onClose, onSave }: Di
         initialStock: parsedStock,
         isAvailable,
         imageUrl: imageUrl.trim(),
-      },
-      editingItem?.id ?? null
-    );
-    onClose();
+      }, editingItem?.id ?? null);
+      onClose();
+    } catch (saveError) {
+      setError(saveError instanceof Error ? saveError.message : 'Could not save this dish.');
+    } finally {
+      saveInFlight.current = false;
+      setSaving(false);
+    }
   };
 
   return (
     <Modal
       open={open}
-      onClose={onClose}
+      onClose={() => {
+        if (!saveInFlight.current) onClose();
+      }}
       ariaLabel={editingItem ? 'Edit Dish' : 'Add Dish'}
       maxWidthClass="max-w-2xl"
     >
@@ -178,8 +191,11 @@ export function DishModal({ open, editingItem, categories, onClose, onSave }: Di
           <button
             type="button"
             aria-label="Close dish editor"
-            onClick={onClose}
-            className="w-8 h-8 flex items-center justify-center rounded-lg text-[#64756B] hover:text-[#1B2720] hover:bg-[#F3F7F4] cursor-pointer"
+            onClick={() => {
+              if (!saveInFlight.current) onClose();
+            }}
+            disabled={saving}
+            className="w-8 h-8 flex items-center justify-center rounded-lg text-[#64756B] hover:text-[#1B2720] hover:bg-[#F3F7F4] disabled:opacity-50 cursor-pointer"
           >
             <X className="w-4 h-4" aria-hidden="true" />
           </button>
@@ -426,7 +442,7 @@ export function DishModal({ open, editingItem, categories, onClose, onSave }: Di
                 onChange={(e) => setIsAvailable(e.target.checked)}
                 className="w-4 h-4 accent-[#188043] rounded"
               />
-              <span className="font-medium">Show as available on the public menu</span>
+              <span className="font-medium">Available for ordering</span>
             </label>
           </div>
 
@@ -439,16 +455,20 @@ export function DishModal({ open, editingItem, categories, onClose, onSave }: Di
           <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-[#EBF6EF]">
             <button
               type="button"
-              onClick={onClose}
-              className="px-4 py-2 min-h-[40px] text-sm font-medium text-[#1B2720] bg-[#F3F7F4] hover:bg-[#E5EFE8] rounded-lg cursor-pointer"
+              onClick={() => {
+                if (!saveInFlight.current) onClose();
+              }}
+              disabled={saving}
+              className="px-4 py-2 min-h-[40px] text-sm font-medium text-[#1B2720] bg-[#F3F7F4] hover:bg-[#E5EFE8] rounded-lg disabled:opacity-50 cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="px-5 py-2 min-h-[40px] text-sm font-semibold text-white bg-[#188043] hover:bg-[#146B38] rounded-lg cursor-pointer"
+              disabled={saving}
+              className="px-5 py-2 min-h-[40px] text-sm font-semibold text-white bg-[#188043] hover:bg-[#146B38] rounded-lg disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
             >
-              {editingItem ? 'Save Changes' : 'Add Dish'}
+              {saving ? 'Saving…' : editingItem ? 'Save Changes' : 'Add Dish'}
             </button>
           </div>
         </form>

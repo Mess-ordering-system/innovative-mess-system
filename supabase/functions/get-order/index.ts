@@ -3,6 +3,12 @@ import { createServiceClient } from '../_shared/supabase.ts';
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
+function maskPhone(phone: string): string {
+  const nationalPhone = phone.startsWith('254') ? `0${phone.slice(3)}` : phone;
+  if (nationalPhone.length < 7) return '••••';
+  return `${nationalPhone.slice(0, 4)} ••• ${nationalPhone.slice(-3)}`;
+}
+
 Deno.serve(async (request: Request) => {
   const optionsResponse = handleOptions(request);
   if (optionsResponse) return optionsResponse;
@@ -17,7 +23,7 @@ Deno.serve(async (request: Request) => {
     const supabase = createServiceClient();
     const { data: order, error: orderError } = await supabase
       .from('orders')
-      .select('id, order_no, customer_name, status, total_kes, needs_swap, pickup_code, created_at, expires_at, paid_at')
+      .select('id, order_no, customer_name, phone, status, total_kes, needs_swap, pickup_code, created_at, expires_at, paid_at')
       .eq('id', orderId)
       .maybeSingle();
 
@@ -43,9 +49,11 @@ Deno.serve(async (request: Request) => {
     if (paymentError) throw new Error(`Could not load payment status: ${paymentError.message}`);
 
     const codeIsVisible = ['PAID', 'PREPARING', 'READY'].includes(order.status);
+    const { phone, ...publicOrder } = order;
     return jsonResponse({
       order: {
-        ...order,
+        ...publicOrder,
+        maskedPhone: maskPhone(phone),
         pickup_code: codeIsVisible ? order.pickup_code : null,
         items: (items ?? []).map((item) => ({
           itemId: item.menu_item_id,

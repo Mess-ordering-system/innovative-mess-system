@@ -9,6 +9,7 @@ interface ConfirmDialogProps {
   tone?: 'danger' | 'primary';
   checkboxLabel?: string;
   checkboxDefaultChecked?: boolean;
+  busy?: boolean;
   onConfirm: (checked: boolean) => void;
   onCancel: () => void;
 }
@@ -21,6 +22,7 @@ export function ConfirmDialog({
   tone = 'danger',
   checkboxLabel,
   checkboxDefaultChecked = true,
+  busy = false,
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
@@ -31,7 +33,14 @@ export function ConfirmDialog({
   }, [open, checkboxDefaultChecked]);
 
   return (
-    <Modal open={open} onClose={onCancel} ariaLabel={title} maxWidthClass="max-w-sm">
+    <Modal
+      open={open}
+      onClose={() => {
+        if (!busy) onCancel();
+      }}
+      ariaLabel={title}
+      maxWidthClass="max-w-sm"
+    >
       <div className="bg-white rounded-xl border border-[#DCE8E0] shadow-xl p-6 space-y-4">
         <div>
           <h3 className="font-display text-base font-bold text-[#1B2720]">{title}</h3>
@@ -44,6 +53,7 @@ export function ConfirmDialog({
               type="checkbox"
               checked={checked}
               onChange={(e) => setChecked(e.target.checked)}
+              disabled={busy}
               className="w-4 h-4 accent-[#188043] mt-0.5 shrink-0"
             />
             <span className="leading-snug">{checkboxLabel}</span>
@@ -54,6 +64,7 @@ export function ConfirmDialog({
           <button
             type="button"
             onClick={onCancel}
+            disabled={busy}
             className="px-4 py-2 text-xs font-medium text-[#1B2720] bg-[#F3F7F4] hover:bg-[#E5EFE8] rounded-lg cursor-pointer"
           >
             Cancel
@@ -61,13 +72,14 @@ export function ConfirmDialog({
           <button
             type="button"
             onClick={() => onConfirm(checked)}
+            disabled={busy}
             className={`px-4 py-2 text-xs font-semibold text-white rounded-lg cursor-pointer ${
               tone === 'danger'
                 ? 'bg-[#B43E32] hover:bg-[#993328]'
                 : 'bg-[#188043] hover:bg-[#146B38]'
             }`}
           >
-            {confirmLabel}
+            {busy ? 'Working…' : confirmLabel}
           </button>
         </div>
       </div>

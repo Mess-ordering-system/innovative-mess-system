@@ -1,9 +1,8 @@
-import { useEffect, useMemo, useState, type ComponentType } from 'react';
+import { useEffect, useMemo, useRef, useState, type ComponentType, type FormEvent } from 'react';
 import {
   BarChart3,
   Bell,
   Boxes,
-  Check,
   ChefHat,
   CreditCard,
   History,
@@ -11,12 +10,14 @@ import {
   LogOut,
   Menu as MenuIcon,
   Plus,
+  RefreshCw,
   Search,
   Settings,
   Shield,
   ShoppingBag,
   Store,
   UserCog,
+  UserPlus,
   Users,
   Utensils,
   UtensilsCrossed,
@@ -29,15 +30,20 @@ import type {
   MenuItem,
   NotificationItem,
   Order,
-  OrderStatus,
   PaymentRecord,
   PaymentStatus,
   PermissionSet,
   RoleDefinition,
-  StaffUser,
   SystemSettings,
 } from '../types';
-import { formatCurrency, formatElapsed, formatTime } from '../utils/format';
+import { formatCurrency } from '../utils/format';
+import {
+  inviteStaff,
+  type AdminOrderRow,
+  type AdminPaymentRow,
+  type StaffDirectoryEntry,
+  type StaffInviteRole,
+} from '../lib/api';
 import { Modal } from './Modal';
 import { ActivityLogsPanel } from './admin/ActivityLogsPanel';
 import { ConfirmDialog } from './admin/ConfirmDialog';
@@ -48,15 +54,31 @@ import { NotificationsPanel } from './admin/NotificationsPanel';
 import { ReportsPanel } from './admin/ReportsPanel';
 import { RolesPanel } from './admin/RolesPanel';
 import { SettingsPanel } from './admin/SettingsPanel';
-import { StaffPanel } from './admin/StaffPanel';
 
 interface AdminViewProps {
   adminName: string;
+  dailySummary: {
+    paid_orders: number;
+    sales_kes: number;
+    late_paid_waiting: number;
+    collected_orders: number;
+    pending_orders: number;
+  } | null;
+  dailySummaryLoading: boolean;
+  dailySummaryError: string | null;
+  adminOrders: AdminOrderRow[];
+  adminOrdersLoading: boolean;
+  adminOrdersError: string | null;
+  adminPayments: AdminPaymentRow[];
+  adminPaymentsLoading: boolean;
+  adminPaymentsError: string | null;
+  staffDirectory: StaffDirectoryEntry[];
+  staffDirectoryLoading: boolean;
+  staffDirectoryError: string | null;
   menu: MenuItem[];
   categories: Category[];
   orders: Order[];
   payments: PaymentRecord[];
-  staff: StaffUser[];
   roles: RoleDefinition[];
   notifications: NotificationItem[];
   activityLogs: ActivityLog[];
@@ -64,32 +86,31 @@ interface AdminViewProps {
   onNavigatePortal: (view: AppView) => void;
   onLogout: () => void;
   // Menu & Categories
-  onAddMenuItem: (item: Omit<MenuItem, 'id' | 'soldCount' | 'availableStock'>) => void;
+  onAddMenuItem: (item: {
+    name: string;
+    category: MenuItem['category'];
+    description: string;
+    price: number;
+    initialStock: number;
+    isAvailable: boolean;
+    imageUrl: string;
+  }) => Promise<void>;
   onUpdateMenuItem: (
     itemId: string,
     updates: Partial<
       Pick<MenuItem, 'name' | 'category' | 'description' | 'price' | 'initialStock' | 'isAvailable' | 'imageUrl'>
     >
-  ) => void;
-  onDeleteMenuItem: (itemId: string) => void;
-  onAddCategory: (name: string) => void;
-  onUpdateCategory: (id: string, updates: Partial<Pick<Category, 'name' | 'isActive'>>) => void;
-  onDeleteCategory: (id: string) => void;
+  ) => Promise<void>;
+  onToggleSoldOut: (itemId: string) => Promise<void>;
+  onDeleteMenuItem: (itemId: string) => Promise<void>;
   onResetMenu: () => void;
-  // Orders & Kitchen
-  onToggleOrderItemReady: (orderId: string, itemId: string) => void;
-  onUpdateOrderStatus: (orderId: string, nextStatus: OrderStatus) => void;
-  onDeleteOrder: (orderId: string, restoreStock: boolean) => void;
-  // Payments
-  onUpdatePaymentStatus: (paymentId: string, status: PaymentStatus, restoreStock?: boolean) => void;
+  onRefreshDailySummary: () => void;
+  onRefreshAdminOrders: () => void;
+  onRefreshAdminPayments: () => void;
+  onRefreshStaffDirectory: () => void;
   // Inventory
   onRestockItem: (itemId: string, addQty: number) => void;
   onSetItemStock: (itemId: string, initialStock: number) => void;
-  onResetSoldCounts: () => void;
-  // Staff
-  onAddStaff: (user: Omit<StaffUser, 'id' | 'addedAt'>) => void;
-  onUpdateStaff: (id: string, updates: Partial<Pick<StaffUser, 'name' | 'email' | 'roleId' | 'active'>>) => void;
-  onDeleteStaff: (id: string) => void;
   // Roles
   onTogglePermission: (roleId: string, permKey: keyof PermissionSet) => void;
   onAddRole: (name: string, description: string) => void;
@@ -203,6 +224,119 @@ function paymentStatusTextClass(status: PaymentStatus): string {
   }
 }
 
+function AdminOrdersPanel({
+  rows,
+  loading,
+  error,
+  filter,
+  onFilterChange,
+  onRefresh,
+  compact = false,
+}: {
+  rows: AdminOrderRow[];
+  loading: boolean;
+  error: string | null;
+  filter: 'All' | 'PAID' | 'COLLECTED' | 'PENDING_PAYMENT' | 'FAILED';
+  onFilterChange: (filter: 'All' | 'PAID' | 'COLLECTED' | 'PENDING_PAYMENT' | 'FAILED') => void;
+  onRefresh: () => void;
+  compact?: boolean;
+}) {
+  const filters = ['All', 'PAID', 'COLLECTED', 'PENDING_PAYMENT', 'FAILED'] as const;
+  const filteredRows = rows.filter((order) => {
+    if (filter === 'All') return true;
+    if (filter === 'PAID') return ['PAID', 'PREPARING', 'READY'].includes(order.status);
+    return order.displayStatus === filter;
+  });
+  const visibleRows = compact ? filteredRows.slice(0, 6) : filteredRows;
+
+  const statusClass = (status: string) => {
+    if (status === 'FAILED' || status === 'EXPIRED' || status === 'CANCELLED') {
+      return 'bg-[#FCF3F2] text-[#A53A30]';
+    }
+    if (status === 'PENDING_PAYMENT') return 'bg-[#FBF6EC] text-[#8E5611]';
+    return 'bg-[#EBF6EF] text-[#176B3A]';
+  };
+
+  return (
+    <section className="bg-white rounded-xl border border-[#DCE8E0] overflow-hidden">
+      <div className="px-5 py-3.5 border-b border-[#EBF6EF] flex flex-col gap-3">
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="font-display text-sm font-bold text-[#1B2720]">Recent Orders</h2>
+          <button
+            type="button"
+            onClick={onRefresh}
+            disabled={loading}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#DCE8E0] px-3 py-1.5 text-xs font-semibold text-[#4A5B51] hover:bg-[#F3F7F4] disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
+            Refresh
+          </button>
+        </div>
+        <div className="flex flex-wrap items-center gap-1 p-1 bg-[#F3F7F4] rounded-lg w-fit">
+          {filters.map((value) => (
+            <button
+              key={value}
+              type="button"
+              onClick={() => onFilterChange(value)}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+                filter === value
+                  ? 'bg-white text-[#1B2720] shadow-xs'
+                  : 'text-[#64756B] hover:text-[#1B2720]'
+              }`}
+            >
+              {value}
+            </button>
+          ))}
+        </div>
+      </div>
+      {error && <p role="alert" className="px-5 py-3 text-sm text-[#B43E32]">{error}</p>}
+      {loading && rows.length === 0 ? (
+        <p className="p-8 text-center text-sm text-[#64756B]">Loading recent orders…</p>
+      ) : visibleRows.length === 0 ? (
+        <p className="p-8 text-center text-sm text-[#64756B]">No orders match this filter.</p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm text-left">
+            <thead className="bg-[#F6F9F7] text-xs font-medium text-[#64756B] border-b border-[#EBF6EF]">
+              <tr>
+                <th className="px-5 py-3">Order #</th>
+                <th className="px-4 py-3">Status</th>
+                <th className="px-4 py-3 text-right">Total KES</th>
+                <th className="px-4 py-3">M-Pesa Receipt</th>
+                <th className="px-5 py-3">Timestamp</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#EBF6EF]">
+              {visibleRows.map((order) => (
+                <tr key={order.id} className="hover:bg-[#FAFDFB]">
+                  <td className="px-5 py-3 font-mono font-semibold tabular-nums">#{order.orderNo}</td>
+                  <td className="px-4 py-3">
+                    <span className={`inline-flex rounded-full px-2.5 py-1 text-[11px] font-semibold ${statusClass(order.displayStatus)}`}>
+                      {order.displayStatus}
+                    </span>
+                  </td>
+                  <td className="px-4 py-3 text-right font-mono font-semibold tabular-nums whitespace-nowrap">
+                    {formatCurrency(order.totalKes)}
+                  </td>
+                  <td className="px-4 py-3 font-mono text-xs text-[#4A5B51]">
+                    {order.mpesaReceipt ?? '—'}
+                  </td>
+                  <td className="px-5 py-3 text-xs text-[#64756B] whitespace-nowrap">
+                    {new Date(order.createdAt).toLocaleString('en-KE', {
+                      dateStyle: 'short',
+                      timeStyle: 'short',
+                    })}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}
+
 export function AdminView(props: AdminViewProps) {
   const {
     adminName,
@@ -210,7 +344,6 @@ export function AdminView(props: AdminViewProps) {
     categories,
     orders,
     payments,
-    staff,
     roles,
     notifications,
     activityLogs,
@@ -221,6 +354,13 @@ export function AdminView(props: AdminViewProps) {
 
   const [section, setSection] = useState<AdminSectionId>(() => readInitialSection());
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [inviteModalOpen, setInviteModalOpen] = useState(false);
+  const [inviteEmail, setInviteEmail] = useState('');
+  const [inviteFullName, setInviteFullName] = useState('');
+  const [inviteRole, setInviteRole] = useState<StaffInviteRole>('kitchen');
+  const [inviteSubmitting, setInviteSubmitting] = useState(false);
+  const [inviteFeedback, setInviteFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const inviteInFlight = useRef(false);
 
   // Sync URL hash for smooth browser Back/Forward inside Admin
   useEffect(() => {
@@ -238,65 +378,29 @@ export function AdminView(props: AdminViewProps) {
   const [menuCategoryFilter, setMenuCategoryFilter] = useState<string>('All');
   const [dishModalOpen, setDishModalOpen] = useState(false);
   const [editingDish, setEditingDish] = useState<MenuItem | null>(null);
-  const [newCategoryName, setNewCategoryName] = useState('');
-  const [editingCatId, setEditingCatId] = useState<string | null>(null);
-  const [editingCatName, setEditingCatName] = useState('');
+  const [menuFeedback, setMenuFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [menuActionBusy, setMenuActionBusy] = useState(false);
+  const [soldOutBusyId, setSoldOutBusyId] = useState<string | null>(null);
 
   // Orders, Payments & Delete Confirm state
-  const [orderStatusFilter, setOrderStatusFilter] = useState<'All' | OrderStatus>('All');
-  const [orderSearch, setOrderSearch] = useState('');
-  const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
+  const [recentOrderFilter, setRecentOrderFilter] = useState<
+    'All' | 'PAID' | 'COLLECTED' | 'PENDING_PAYMENT' | 'FAILED'
+  >('All');
   const [paymentStatusFilter, setPaymentStatusFilter] = useState<'All' | PaymentStatus>('All');
-  const [paymentSearch, setPaymentSearch] = useState('');
   const [confirmDelete, setConfirmDelete] = useState<{
-    kind: 'dish' | 'category' | 'order' | 'refund';
+    kind: 'dish';
     id: string;
     label: string;
   } | null>(null);
 
   const unreadCount = notifications.filter((n) => !n.read).length;
-  const selectedOrder = useMemo(
-    () => orders.find((o) => o.id === selectedOrderId) ?? null,
-    [orders, selectedOrderId]
-  );
 
   const stats = useMemo(() => {
-    const revenue = payments
-      .filter((p) => p.status === 'Confirmed')
-      .reduce((sum, p) => sum + p.amount, 0);
-    const preparing = orders.filter((o) => o.orderStatus === 'Preparing').length;
-    const ready = orders.filter((o) => o.orderStatus === 'Ready for Pickup').length;
-    const pickedUp = orders.filter((o) => o.orderStatus === 'Picked Up').length;
-    const mealsSold = orders.reduce(
-      (sum, o) => sum + o.items.reduce((s, i) => s + i.quantity, 0),
-      0
-    );
     const lowStock = menu.filter(
       (m) => Math.max(0, m.initialStock - m.soldCount) <= settings.lowStockThreshold
     ).length;
-
-    const categoryTotals = new Map<string, number>();
-    orders.forEach((ord) => {
-      ord.items.forEach((line) => {
-        const dish = menu.find((m) => m.id === line.itemId);
-        const cat = dish?.category ?? 'Other';
-        categoryTotals.set(cat, (categoryTotals.get(cat) ?? 0) + (line.unitPrice ?? line.price) * line.quantity);
-      });
-    });
-    const revenueByCategory = Array.from(categoryTotals.entries()).sort((a, b) => b[1] - a[1]);
-    const maxCatRev = Math.max(1, ...revenueByCategory.map(([, rev]) => rev));
-
-    return {
-      revenue,
-      preparing,
-      ready,
-      pickedUp,
-      mealsSold,
-      lowStock,
-      revenueByCategory,
-      maxCatRev,
-    };
-  }, [orders, payments, menu, settings.lowStockThreshold]);
+    return { lowStock };
+  }, [menu, settings.lowStockThreshold]);
 
   const filteredMenu = useMemo(() => {
     const q = menuSearch.trim().toLowerCase();
@@ -314,32 +418,12 @@ export function AdminView(props: AdminViewProps) {
     });
   }, [menu, menuSearch, menuCategoryFilter]);
 
-  const filteredOrders = useMemo(() => {
-    const q = orderSearch.trim().toLowerCase();
-    return orders.filter((o) => {
-      if (orderStatusFilter !== 'All' && o.orderStatus !== orderStatusFilter) return false;
-      if (q && !String(o.ticketNumber).includes(q) && !o.customerName.toLowerCase().includes(q)) {
-        return false;
-      }
-      return true;
-    });
-  }, [orders, orderStatusFilter, orderSearch]);
-
   const filteredPayments = useMemo(() => {
-    const q = paymentSearch.trim().toLowerCase();
-    return payments.filter((p) => {
+    return props.adminPayments.filter((p) => {
       if (paymentStatusFilter !== 'All' && p.status !== paymentStatusFilter) return false;
-      if (
-        q &&
-        !p.mpesaRef.toLowerCase().includes(q) &&
-        !p.customerName.toLowerCase().includes(q) &&
-        !String(p.ticketNumber).includes(q)
-      ) {
-        return false;
-      }
       return true;
     });
-  }, [payments, paymentStatusFilter, paymentSearch]);
+  }, [props.adminPayments, paymentStatusFilter]);
 
   const selectSection = (id: AdminSectionId) => {
     setSection(id);
@@ -374,25 +458,89 @@ export function AdminView(props: AdminViewProps) {
     },
     editingId: string | null
   ) => {
-    if (editingId) props.onUpdateMenuItem(editingId, payload);
-    else props.onAddMenuItem(payload);
+    setMenuFeedback(null);
+    const save = editingId
+      ? props.onUpdateMenuItem(editingId, payload)
+      : props.onAddMenuItem(payload);
+    return save.then(() => {
+      setMenuFeedback({
+        type: 'success',
+        message: editingId ? 'Dish changes saved.' : 'Dish added to the menu.',
+      });
+    });
   };
 
-  const handleConfirmDelete = (restoreStock: boolean) => {
+  const handleConfirmDelete = async () => {
     if (!confirmDelete) return;
-    if (confirmDelete.kind === 'dish') props.onDeleteMenuItem(confirmDelete.id);
-    if (confirmDelete.kind === 'category') props.onDeleteCategory(confirmDelete.id);
-    if (confirmDelete.kind === 'order') {
-      props.onDeleteOrder(confirmDelete.id, restoreStock);
-      if (selectedOrderId === confirmDelete.id) setSelectedOrderId(null);
+    if (confirmDelete.kind === 'dish') {
+      setMenuActionBusy(true);
+      setMenuFeedback(null);
+      try {
+        await props.onDeleteMenuItem(confirmDelete.id);
+        setMenuFeedback({ type: 'success', message: `${confirmDelete.label} archived from the public menu.` });
+        setConfirmDelete(null);
+      } catch (error) {
+        setMenuFeedback({
+          type: 'error',
+          message: error instanceof Error ? error.message : 'Could not archive this dish.',
+        });
+      } finally {
+        setMenuActionBusy(false);
+      }
     }
-    if (confirmDelete.kind === 'refund') {
-      props.onUpdatePaymentStatus(confirmDelete.id, 'Refunded', restoreStock);
-    }
-    setConfirmDelete(null);
   };
 
-  const totalOrdersForBar = Math.max(1, orders.length);
+  const handleToggleSoldOut = async (itemId: string) => {
+    setSoldOutBusyId(itemId);
+    setMenuFeedback(null);
+    try {
+      await props.onToggleSoldOut(itemId);
+    } catch (error) {
+      setMenuFeedback({
+        type: 'error',
+        message: error instanceof Error ? error.message : 'Could not update sold-out status.',
+      });
+    } finally {
+      setSoldOutBusyId(null);
+    }
+  };
+
+  const closeInviteModal = () => {
+    if (inviteInFlight.current) return;
+    setInviteModalOpen(false);
+    setInviteFeedback(null);
+  };
+
+  const handleInviteSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (inviteInFlight.current) return;
+
+    inviteInFlight.current = true;
+    setInviteSubmitting(true);
+    setInviteFeedback(null);
+    try {
+      const result = await inviteStaff({
+        email: inviteEmail.trim(),
+        fullName: inviteFullName.trim() || undefined,
+        role: inviteRole,
+      });
+      setInviteFeedback({
+        type: 'success',
+        message: `Invite sent to ${result.email} with ${result.role === 'admin' ? 'Admin' : 'Kitchen / Staff'} access.`,
+      });
+      setInviteEmail('');
+      setInviteFullName('');
+      void props.onRefreshStaffDirectory();
+    } catch (error) {
+      setInviteFeedback({
+        type: 'error',
+        message: error instanceof Error ? error.message : 'Could not send the staff invite.',
+      });
+    } finally {
+      inviteInFlight.current = false;
+      setInviteSubmitting(false);
+    }
+  };
 
   const renderNavItem = (item: NavItem) => {
     const Icon = item.icon;
@@ -556,6 +704,21 @@ export function AdminView(props: AdminViewProps) {
                 <span>Add Dish</span>
               </button>
             )}
+            {section === 'staff' && (
+              <button
+                type="button"
+                aria-label="Invite Staff / Admin"
+                onClick={() => {
+                  setInviteFeedback(null);
+                  setInviteModalOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#188043] hover:bg-[#146B38] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />
+                <span className="hidden sm:inline">Invite Staff / Admin</span>
+                <span className="sm:hidden">Invite</span>
+              </button>
+            )}
           </div>
         </header>
 
@@ -563,23 +726,71 @@ export function AdminView(props: AdminViewProps) {
           {/* Dashboard */}
           {section === 'dashboard' && (
             <div className="space-y-6">
+              {menuFeedback && (
+                <p
+                  role={menuFeedback.type === 'error' ? 'alert' : 'status'}
+                  className={`rounded-lg border px-4 py-3 text-sm ${
+                    menuFeedback.type === 'success'
+                      ? 'border-[#B8DCC5] bg-[#EBF6EF] text-[#176B3A]'
+                      : 'border-[#F0D5D2] bg-[#FCF3F2] text-[#9F3329]'
+                  }`}
+                >
+                  {menuFeedback.message}
+                </p>
+              )}
+              <div className="flex items-center justify-between gap-3">
+                <p className="text-xs text-[#64756B]">Today’s live operations</p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    props.onRefreshDailySummary();
+                    props.onRefreshAdminOrders();
+                  }}
+                  disabled={props.dailySummaryLoading || props.adminOrdersLoading}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#DCE8E0] bg-white px-3 py-1.5 text-xs font-semibold text-[#4A5B51] hover:bg-[#F3F7F4] disabled:opacity-50"
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${
+                      props.dailySummaryLoading || props.adminOrdersLoading ? 'animate-spin' : ''
+                    }`}
+                    aria-hidden="true"
+                  />
+                  Refresh
+                </button>
+              </div>
               <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
                 {[
-                  { label: 'Revenue', value: formatCurrency(stats.revenue), target: 'payments' as AdminSectionId, accent: false },
-                  { label: 'Orders', value: String(orders.length), target: 'orders' as AdminSectionId, accent: false },
-                  { label: 'Meals Sold', value: String(stats.mealsSold), target: 'reports' as AdminSectionId, accent: false },
                   {
-                    label: 'Low Stock',
-                    value: stats.lowStock > 0 ? `${stats.lowStock} items` : 'All OK',
-                    target: 'inventory' as AdminSectionId,
-                    accent: stats.lowStock > 0,
+                    label: 'Total Sales KES',
+                    value: formatCurrency(props.dailySummary?.sales_kes ?? 0),
+                    target: 'orders' as AdminSectionId,
+                    accent: false,
+                  },
+                  {
+                    label: 'Paid',
+                    value: String(props.dailySummary?.paid_orders ?? 0),
+                    target: 'orders' as AdminSectionId,
+                    accent: false,
+                  },
+                  {
+                    label: 'Collected',
+                    value: String(props.dailySummary?.collected_orders ?? 0),
+                    target: 'orders' as AdminSectionId,
+                    accent: false,
+                  },
+                  {
+                    label: 'Pending',
+                    value: String(props.dailySummary?.pending_orders ?? 0),
+                    target: 'orders' as AdminSectionId,
+                    accent: (props.dailySummary?.pending_orders ?? 0) > 0,
                   },
                 ].map((kpi) => (
                   <button
                     key={kpi.label}
                     type="button"
                     onClick={() => selectSection(kpi.target)}
-                    className="bg-white rounded-xl border border-[#DCE8E0] hover:border-[#9ECBAE] p-5 text-left transition-colors cursor-pointer"
+                    disabled={props.dailySummaryLoading}
+                    className="bg-white rounded-xl border border-[#DCE8E0] hover:border-[#9ECBAE] p-5 text-left transition-colors cursor-pointer disabled:opacity-60"
                   >
                     <p className="text-xs font-medium text-[#64756B]">{kpi.label}</p>
                     <p
@@ -592,248 +803,72 @@ export function AdminView(props: AdminViewProps) {
                   </button>
                 ))}
               </section>
-
-              <section className="bg-white rounded-xl border border-[#DCE8E0] p-6 space-y-5">
-                <div className="flex items-center justify-between gap-3">
-                  <h2 className="font-display text-sm font-bold text-[#1B2720]">Order Summary</h2>
-                  <button
-                    type="button"
-                    onClick={() => selectSection('reports')}
-                    className="text-xs font-semibold text-[#188043] hover:underline cursor-pointer"
-                  >
-                    Open Reports
-                  </button>
-                </div>
-
-                <div className="space-y-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#64756B] tabular-nums">
-                    <span>
-                      Preparing {stats.preparing} · Ready {stats.ready} · Picked Up {stats.pickedUp}
-                    </span>
-                    <span>{orders.length} total</span>
-                  </div>
-                  <div className="h-2.5 bg-[#EBF6EF] rounded-full overflow-hidden flex">
-                    {orders.length > 0 && (
-                      <>
-                        <div
-                          className="bg-[#CEB268] h-full"
-                          style={{ width: `${(stats.preparing / totalOrdersForBar) * 100}%` }}
-                        />
-                        <div
-                          className="bg-[#1E964F] h-full"
-                          style={{ width: `${(stats.ready / totalOrdersForBar) * 100}%` }}
-                        />
-                        <div
-                          className="bg-[#13261C] h-full"
-                          style={{ width: `${(stats.pickedUp / totalOrdersForBar) * 100}%` }}
-                        />
-                      </>
-                    )}
-                  </div>
-                </div>
-
-                {stats.revenueByCategory.length > 0 && (
-                  <div className="pt-4 border-t border-[#EBF6EF] grid grid-cols-1 sm:grid-cols-3 gap-4">
-                    {stats.revenueByCategory.map(([cat, rev]) => (
-                      <div key={cat} className="space-y-1.5">
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="font-medium text-[#1B2720]">{cat}</span>
-                          <span className="font-mono font-semibold text-[#188043] tabular-nums">
-                            {formatCurrency(rev)}
-                          </span>
-                        </div>
-                        <div className="h-1.5 bg-[#EBF6EF] rounded-full overflow-hidden">
-                          <div
-                            className="h-full bg-[#1E964F] rounded-full"
-                            style={{ width: `${Math.max(6, (rev / stats.maxCatRev) * 100)}%` }}
-                          />
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </section>
-
-              <section className="bg-white rounded-xl border border-[#DCE8E0] overflow-hidden">
-                <div className="px-5 py-3.5 border-b border-[#EBF6EF] flex items-center justify-between">
-                  <h2 className="font-display text-sm font-bold text-[#1B2720]">Recent Orders</h2>
-                  <button
-                    type="button"
-                    onClick={() => selectSection('orders')}
-                    className="text-xs font-semibold text-[#188043] hover:underline cursor-pointer"
-                  >
-                    View all orders
-                  </button>
-                </div>
-                {orders.length === 0 ? (
-                  <p className="p-10 text-center text-sm text-[#64756B]">No orders yet.</p>
-                ) : (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-sm text-left">
-                      <thead className="bg-[#F6F9F7] text-xs font-medium text-[#64756B] border-b border-[#EBF6EF]">
-                        <tr>
-                          <th className="px-5 py-2.5">Ticket</th>
-                          <th className="px-4 py-2.5">Customer</th>
-                          <th className="px-4 py-2.5">Status</th>
-                          <th className="px-4 py-2.5">Time</th>
-                          <th className="px-5 py-2.5 text-right">Amount</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-[#EBF6EF]">
-                        {orders.slice(0, 6).map((ord) => (
-                          <tr
-                            key={ord.id}
-                            onClick={() => setSelectedOrderId(ord.id)}
-                            className="hover:bg-[#FAFDFB] cursor-pointer"
-                          >
-                            <td className="px-5 py-3 font-mono font-semibold tabular-nums">
-                              #{ord.ticketNumber}
-                            </td>
-                            <td className="px-4 py-3 font-medium text-[#1B2720]">
-                              {ord.customerName}
-                            </td>
-                            <td className="px-4 py-3 text-xs font-semibold text-[#188043]">
-                              {ord.orderStatus}
-                            </td>
-                            <td className="px-4 py-3 text-xs text-[#64756B] tabular-nums whitespace-nowrap">
-                              {formatTime(ord.createdAt)}
-                            </td>
-                            <td className="px-5 py-3 text-right font-mono font-semibold tabular-nums">
-                              {formatCurrency(ord.totalAmount)}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </section>
+              {props.dailySummaryError && (
+                <p role="alert" className="text-sm text-[#B43E32]">
+                  Could not load the daily summary: {props.dailySummaryError}
+                </p>
+              )}
+              {(props.dailySummary?.late_paid_waiting ?? 0) > 0 && (
+                <p className="rounded-lg border border-[#EADBBF] bg-[#FBF6EC] px-4 py-3 text-sm text-[#8E5611]">
+                  {props.dailySummary?.late_paid_waiting} paid order(s) are waiting past the prep estimate.
+                </p>
+              )}
+              <AdminOrdersPanel
+                rows={props.adminOrders}
+                loading={props.adminOrdersLoading}
+                error={props.adminOrdersError}
+                filter={recentOrderFilter}
+                onFilterChange={setRecentOrderFilter}
+                onRefresh={props.onRefreshAdminOrders}
+                compact
+              />
+              <button
+                type="button"
+                onClick={() => selectSection('orders')}
+                className="text-xs font-semibold text-[#188043] hover:underline cursor-pointer"
+              >
+                View all orders
+              </button>
             </div>
           )}
 
           {/* Menu & Categories — BOTH always visible together (no hidden tabs) */}
           {section === 'menu' && (
             <div className="space-y-6">
+              {menuFeedback && (
+                <p
+                  role={menuFeedback.type === 'error' ? 'alert' : 'status'}
+                  className={`rounded-lg border px-4 py-3 text-sm ${
+                    menuFeedback.type === 'success'
+                      ? 'border-[#B8DCC5] bg-[#EBF6EF] text-[#176B3A]'
+                      : 'border-[#F0D5D2] bg-[#FCF3F2] text-[#9F3329]'
+                  }`}
+                >
+                  {menuFeedback.message}
+                </p>
+              )}
               {/* Categories Strip */}
               <section className="bg-white rounded-xl border border-[#DCE8E0] p-5 space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <h2 className="font-display text-sm font-bold text-[#1B2720]">
                     Categories ({categories.length})
                   </h2>
-                  <form
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      if (!newCategoryName.trim()) return;
-                      props.onAddCategory(newCategoryName.trim());
-                      setNewCategoryName('');
-                    }}
-                    className="flex gap-2 w-full sm:w-auto"
-                  >
-                    <input
-                      type="text"
-                      value={newCategoryName}
-                      onChange={(e) => setNewCategoryName(e.target.value)}
-                      placeholder="New category..."
-                      className="flex-1 sm:w-48 px-3 py-1.5 text-sm bg-[#FAFDFB] border border-[#D2E4D9] rounded-lg focus:outline-none focus:bg-white focus:border-[#1E964F]"
-                    />
-                    <button
-                      type="submit"
-                      className="px-3.5 py-1.5 text-xs font-semibold text-white bg-[#188043] hover:bg-[#146B38] rounded-lg whitespace-nowrap cursor-pointer"
-                    >
-                      Add
-                    </button>
-                  </form>
+                  <p className="text-xs text-[#64756B]">
+                    Built-in menu categories are fixed by the database schema.
+                  </p>
                 </div>
-
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
                   {categories.map((cat) => {
-                    const isEditing = editingCatId === cat.id;
                     const dishCount = menu.filter((m) => m.category === cat.name).length;
                     return (
                       <div
                         key={cat.id}
                         className="border border-[#E2ECE6] rounded-lg px-3.5 py-2.5 flex items-center justify-between gap-2"
                       >
-                        <div className="min-w-0 flex-1">
-                          {isEditing ? (
-                            <input
-                              type="text"
-                              autoFocus
-                              value={editingCatName}
-                              onChange={(e) => setEditingCatName(e.target.value)}
-                              className="w-full px-2 py-1 text-sm border border-[#1E964F] rounded focus:outline-none"
-                            />
-                          ) : (
-                            <p className="text-sm font-medium text-[#1B2720] truncate">
-                              {cat.name}{' '}
-                              <span className="text-xs text-[#64756B] font-normal tabular-nums">
-                                ({dishCount})
-                              </span>
-                            </p>
-                          )}
-                        </div>
-                        <div className="flex items-center gap-2.5 shrink-0 text-xs">
-                          {isEditing ? (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  if (editingCatName.trim()) {
-                                    props.onUpdateCategory(cat.id, { name: editingCatName.trim() });
-                                  }
-                                  setEditingCatId(null);
-                                }}
-                                className="font-semibold text-[#188043] hover:underline cursor-pointer"
-                              >
-                                Save
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setEditingCatId(null)}
-                                className="text-[#64756B] hover:text-[#1B2720] cursor-pointer"
-                              >
-                                Cancel
-                              </button>
-                            </>
-                          ) : (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  props.onUpdateCategory(cat.id, { isActive: !cat.isActive })
-                                }
-                                className={`font-semibold cursor-pointer hover:underline ${
-                                  cat.isActive ? 'text-[#188043]' : 'text-[#64756B]'
-                                }`}
-                              >
-                                {cat.isActive ? 'Active' : 'Hidden'}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setEditingCatId(cat.id);
-                                  setEditingCatName(cat.name);
-                                }}
-                                className="font-medium text-[#4A5B51] hover:text-[#1B2720] cursor-pointer"
-                              >
-                                Edit
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setConfirmDelete({
-                                    kind: 'category',
-                                    id: cat.id,
-                                    label: cat.name,
-                                  })
-                                }
-                                className="font-medium text-[#B43E32] hover:underline cursor-pointer"
-                              >
-                                Delete
-                              </button>
-                            </>
-                          )}
-                        </div>
+                        <p className="text-sm font-medium text-[#1B2720] truncate">{cat.name}</p>
+                        <span className="text-xs text-[#64756B] tabular-nums">
+                          {dishCount} dishes
+                        </span>
                       </div>
                     );
                   })}
@@ -893,7 +928,6 @@ export function AdminView(props: AdminViewProps) {
                       ) : (
                         filteredMenu.map((item) => {
                           const remaining = Math.max(0, item.initialStock - item.soldCount);
-                          const available = item.isAvailable ?? true;
                           return (
                             <tr key={item.id} className="hover:bg-[#FAFDFB]">
                               <td className="px-5 py-3">
@@ -927,14 +961,17 @@ export function AdminView(props: AdminViewProps) {
                               <td className="px-4 py-3 whitespace-nowrap">
                                 <button
                                   type="button"
-                                  onClick={() =>
-                                    props.onUpdateMenuItem(item.id, { isAvailable: !available })
-                                  }
+                                  disabled={soldOutBusyId === item.id}
+                                  onClick={() => void handleToggleSoldOut(item.id)}
                                   className={`text-xs font-semibold cursor-pointer hover:underline ${
-                                    available ? 'text-[#188043]' : 'text-[#B43E32]'
+                                    item.soldOut ? 'text-[#B43E32]' : 'text-[#188043]'
                                   }`}
                                 >
-                                  {available ? 'Available' : 'Hidden'}
+                                  {soldOutBusyId === item.id
+                                    ? 'Updating…'
+                                    : item.soldOut
+                                      ? 'Sold Out — mark available'
+                                      : 'Available — mark sold out'}
                                 </button>
                               </td>
                               <td className="px-5 py-3 text-right whitespace-nowrap space-x-3">
@@ -956,7 +993,7 @@ export function AdminView(props: AdminViewProps) {
                                   }
                                   className="text-xs font-medium text-[#B43E32] hover:underline cursor-pointer"
                                 >
-                                  Delete
+                                  Archive
                                 </button>
                               </td>
                             </tr>
@@ -971,118 +1008,15 @@ export function AdminView(props: AdminViewProps) {
           )}
 
           {/* Orders */}
-          {(section === 'orders' || section === 'kitchen') && (
-            <div className="bg-white rounded-xl border border-[#DCE8E0] overflow-hidden">
-              <div className="px-5 py-3.5 border-b border-[#EBF6EF] flex flex-col md:flex-row md:items-center justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-1 p-1 bg-[#F3F7F4] rounded-lg w-fit">
-                  {(['All', 'Preparing', 'Ready for Pickup', 'Picked Up'] as const).map((st) => (
-                    <button
-                      key={st}
-                      type="button"
-                      onClick={() => setOrderStatusFilter(st)}
-                      className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                        orderStatusFilter === st
-                          ? 'bg-white text-[#1B2720] shadow-xs'
-                          : 'text-[#64756B] hover:text-[#1B2720]'
-                      }`}
-                    >
-                      {st}
-                    </button>
-                  ))}
-                </div>
-                <div className="relative w-full md:w-64">
-                  <Search
-                    className="w-4 h-4 text-[#64756B] absolute left-3 top-1/2 -translate-y-1/2"
-                    aria-hidden="true"
-                  />
-                  <input
-                    type="search"
-                    value={orderSearch}
-                    onChange={(e) => setOrderSearch(e.target.value)}
-                    placeholder="Search ticket or name..."
-                    className="w-full pl-9 pr-3 py-2 text-sm bg-[#FAFDFB] border border-[#D2E4D9] rounded-lg focus:outline-none focus:bg-white focus:border-[#1E964F]"
-                  />
-                </div>
-              </div>
-
-              {filteredOrders.length === 0 ? (
-                <div className="p-10 text-center text-sm text-[#64756B]">
-                  No orders match the current filter.
-                </div>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-sm text-left">
-                    <thead className="bg-[#F6F9F7] text-xs font-medium text-[#64756B] border-b border-[#EBF6EF]">
-                      <tr>
-                        <th className="px-5 py-3">Ticket</th>
-                        <th className="px-4 py-3">Customer</th>
-                        <th className="px-4 py-3">Items</th>
-                        <th className="px-4 py-3 text-right">Amount</th>
-                        <th className="px-4 py-3">Status</th>
-                        <th className="px-5 py-3 text-right">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[#EBF6EF]">
-                      {filteredOrders.map((ord) => (
-                        <tr key={ord.id} className="hover:bg-[#FAFDFB]">
-                          <td className="px-5 py-3 font-mono font-semibold tabular-nums whitespace-nowrap">
-                            #{ord.ticketNumber}
-                          </td>
-                          <td className="px-4 py-3">
-                            <p className="font-medium text-[#1B2720]">{ord.customerName}</p>
-                            <p className="text-[11px] text-[#64756B] tabular-nums">
-                              {formatElapsed(ord.createdAt)}
-                            </p>
-                          </td>
-                          <td className="px-4 py-3 text-xs text-[#4A5B51] max-w-[240px] truncate">
-                            {ord.items.map((i) => `${i.quantity}× ${i.name}`).join(', ')}
-                          </td>
-                          <td className="px-4 py-3 text-right font-mono font-semibold tabular-nums whitespace-nowrap">
-                            {formatCurrency(ord.totalAmount)}
-                          </td>
-                          <td className="px-4 py-3">
-                            <select
-                              aria-label={`Status for order #${ord.ticketNumber}`}
-                              value={ord.orderStatus}
-                              onChange={(e) =>
-                                props.onUpdateOrderStatus(ord.id, e.target.value as OrderStatus)
-                              }
-                              className="px-2.5 py-1 text-xs font-medium bg-[#FAFDFB] border border-[#D2E4D9] rounded-md text-[#1B2720]"
-                            >
-                              <option value="Preparing">Preparing</option>
-                              <option value="Ready for Pickup">Ready for Pickup</option>
-                              <option value="Picked Up">Picked Up</option>
-                            </select>
-                          </td>
-                          <td className="px-5 py-3 text-right whitespace-nowrap space-x-3">
-                            <button
-                              type="button"
-                              onClick={() => setSelectedOrderId(ord.id)}
-                              className="text-xs font-semibold text-[#188043] hover:underline cursor-pointer"
-                            >
-                              View
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setConfirmDelete({
-                                  kind: 'order',
-                                  id: ord.id,
-                                  label: `Order #${ord.ticketNumber}`,
-                                })
-                              }
-                              className="text-xs font-medium text-[#B43E32] hover:underline cursor-pointer"
-                            >
-                              Delete
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
+          {section === 'orders' && (
+            <AdminOrdersPanel
+              rows={props.adminOrders}
+              loading={props.adminOrdersLoading}
+              error={props.adminOrdersError}
+              filter={recentOrderFilter}
+              onFilterChange={setRecentOrderFilter}
+              onRefresh={props.onRefreshAdminOrders}
+            />
           )}
 
           {/* Payments */}
@@ -1090,7 +1024,7 @@ export function AdminView(props: AdminViewProps) {
             <div className="bg-white rounded-xl border border-[#DCE8E0] overflow-hidden">
               <div className="px-5 py-3.5 border-b border-[#EBF6EF] flex flex-col md:flex-row md:items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-1 p-1 bg-[#F3F7F4] rounded-lg w-fit">
-                  {(['All', 'Pending', 'Confirmed', 'Failed', 'Refunded'] as const).map((st) => (
+                  {(['All', 'Pending', 'Confirmed', 'Failed'] as const).map((st) => (
                     <button
                       key={st}
                       type="button"
@@ -1105,22 +1039,27 @@ export function AdminView(props: AdminViewProps) {
                     </button>
                   ))}
                 </div>
-                <div className="relative w-full md:w-64">
-                  <Search
-                    className="w-4 h-4 text-[#64756B] absolute left-3 top-1/2 -translate-y-1/2"
+                <button
+                  type="button"
+                  onClick={props.onRefreshAdminPayments}
+                  disabled={props.adminPaymentsLoading}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#DCE8E0] px-3 py-1.5 text-xs font-semibold text-[#4A5B51] hover:bg-[#F3F7F4] disabled:opacity-50"
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${props.adminPaymentsLoading ? 'animate-spin' : ''}`}
                     aria-hidden="true"
                   />
-                  <input
-                    type="search"
-                    value={paymentSearch}
-                    onChange={(e) => setPaymentSearch(e.target.value)}
-                    placeholder="Search reference or customer..."
-                    className="w-full pl-9 pr-3 py-2 text-sm bg-[#FAFDFB] border border-[#D2E4D9] rounded-lg focus:outline-none focus:bg-white focus:border-[#1E964F]"
-                  />
-                </div>
+                  Refresh
+                </button>
               </div>
-
-              {filteredPayments.length === 0 ? (
+              {props.adminPaymentsError && (
+                <p role="alert" className="px-5 py-3 text-sm text-[#B43E32]">
+                  {props.adminPaymentsError}
+                </p>
+              )}
+              {props.adminPaymentsLoading && props.adminPayments.length === 0 ? (
+                <p className="p-8 text-center text-sm text-[#64756B]">Loading payments…</p>
+              ) : filteredPayments.length === 0 ? (
                 <div className="p-10 text-center text-sm text-[#64756B]">
                   No M-Pesa payments match the current filter.
                 </div>
@@ -1135,7 +1074,6 @@ export function AdminView(props: AdminViewProps) {
                         <th className="px-4 py-3">Phone</th>
                         <th className="px-4 py-3 text-right">Amount</th>
                         <th className="px-4 py-3">Status</th>
-                        <th className="px-5 py-3 text-right">Actions</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#EBF6EF]">
@@ -1145,7 +1083,7 @@ export function AdminView(props: AdminViewProps) {
                             {pay.mpesaRef}
                           </td>
                           <td className="px-4 py-3 font-mono tabular-nums text-[#4A5B51]">
-                            #{pay.ticketNumber}
+                            #{pay.orderNo}
                           </td>
                           <td className="px-4 py-3 font-medium text-[#1B2720]">
                             {pay.customerName}
@@ -1165,56 +1103,6 @@ export function AdminView(props: AdminViewProps) {
                               {pay.status}
                             </span>
                           </td>
-                          <td className="px-5 py-3 text-right whitespace-nowrap space-x-3">
-                            {(pay.status === 'Pending' || pay.status === 'Failed') && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  props.onUpdatePaymentStatus(pay.id, 'Confirmed', false)
-                                }
-                                className="text-xs font-semibold text-[#188043] hover:underline cursor-pointer"
-                              >
-                                Mark Confirmed
-                              </button>
-                            )}
-                            {pay.status === 'Pending' && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  props.onUpdatePaymentStatus(pay.id, 'Failed', false)
-                                }
-                                className="text-xs font-medium text-[#B43E32] hover:underline cursor-pointer"
-                              >
-                                Mark Failed
-                              </button>
-                            )}
-                            {pay.status === 'Confirmed' && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setConfirmDelete({
-                                    kind: 'refund',
-                                    id: pay.id,
-                                    label: `Refund ${pay.mpesaRef} (Ticket #${pay.ticketNumber})`,
-                                  })
-                                }
-                                className="text-xs font-semibold text-[#B43E32] hover:underline cursor-pointer"
-                              >
-                                Refund
-                              </button>
-                            )}
-                            {pay.status === 'Refunded' && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  props.onUpdatePaymentStatus(pay.id, 'Confirmed', false)
-                                }
-                                className="text-xs font-semibold text-[#188043] hover:underline cursor-pointer"
-                              >
-                                Restore
-                              </button>
-                            )}
-                          </td>
                         </tr>
                       ))}
                     </tbody>
@@ -1230,18 +1118,71 @@ export function AdminView(props: AdminViewProps) {
               lowStockThreshold={settings.lowStockThreshold}
               onRestock={props.onRestockItem}
               onSetStock={props.onSetItemStock}
-              onResetSoldCounts={props.onResetSoldCounts}
             />
           )}
 
           {section === 'staff' && (
-            <StaffPanel
-              staff={staff}
-              roles={roles}
-              onAddStaff={props.onAddStaff}
-              onUpdateStaff={props.onUpdateStaff}
-              onDeleteStaff={props.onDeleteStaff}
-            />
+            <section className="bg-white rounded-xl border border-[#DCE8E0] overflow-hidden">
+              <div className="flex items-center justify-between gap-3 px-5 py-3.5 border-b border-[#EBF6EF]">
+                <div>
+                  <h2 className="font-display text-sm font-bold text-[#1B2720]">Staff & Admins</h2>
+                  <p className="mt-1 text-xs text-[#64756B]">
+                    Accounts and roles from the active Supabase staff directory.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={props.onRefreshStaffDirectory}
+                  disabled={props.staffDirectoryLoading}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#DCE8E0] px-3 py-1.5 text-xs font-semibold text-[#4A5B51] hover:bg-[#F3F7F4] disabled:opacity-50"
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${props.staffDirectoryLoading ? 'animate-spin' : ''}`}
+                    aria-hidden="true"
+                  />
+                  Refresh
+                </button>
+              </div>
+              {props.staffDirectoryError && (
+                <p role="alert" className="px-5 py-3 text-sm text-[#B43E32]">
+                  {props.staffDirectoryError}
+                </p>
+              )}
+              {props.staffDirectoryLoading && props.staffDirectory.length === 0 ? (
+                <p className="p-8 text-center text-sm text-[#64756B]">Loading staff directory…</p>
+              ) : props.staffDirectory.length === 0 ? (
+                <p className="p-8 text-center text-sm text-[#64756B]">No staff accounts found.</p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-sm text-left">
+                    <thead className="bg-[#F6F9F7] text-xs font-medium text-[#64756B] border-b border-[#EBF6EF]">
+                      <tr>
+                        <th className="px-5 py-3">Name</th>
+                        <th className="px-4 py-3">Email</th>
+                        <th className="px-4 py-3">Role</th>
+                        <th className="px-5 py-3">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#EBF6EF]">
+                      {props.staffDirectory.map((member) => (
+                        <tr key={member.id}>
+                          <td className="px-5 py-3 font-medium text-[#1B2720]">{member.fullName || '—'}</td>
+                          <td className="px-4 py-3 text-[#4A5B51]">{member.email || '—'}</td>
+                          <td className="px-4 py-3">
+                            <span className="inline-flex rounded-full bg-[#EBF6EF] px-2.5 py-1 text-[11px] font-semibold text-[#176B3A]">
+                              {member.role === 'ADMIN' ? 'Admin' : 'Staff'}
+                            </span>
+                          </td>
+                          <td className="px-5 py-3 text-xs font-medium text-[#4A5B51]">
+                            {member.isActive ? 'Active' : 'Inactive'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
           )}
 
           {section === 'customers' && <CustomersPanel orders={orders} />}
@@ -1282,6 +1223,111 @@ export function AdminView(props: AdminViewProps) {
         </main>
       </div>
 
+      <Modal
+        open={inviteModalOpen}
+        onClose={closeInviteModal}
+        ariaLabel="Invite Staff / Admin"
+        maxWidthClass="max-w-md"
+      >
+        <div className="overflow-hidden rounded-xl border border-[#DCE8E0] bg-white shadow-xl">
+          <div className="flex items-center justify-between border-b border-[#EBF6EF] px-6 py-4">
+            <div>
+              <h2 className="font-display text-base font-bold text-[#1B2720]">Invite Staff / Admin</h2>
+              <p className="mt-1 text-xs text-[#64756B]">They’ll receive an email invitation to create their account.</p>
+            </div>
+            <button
+              type="button"
+              aria-label="Close invite modal"
+              onClick={closeInviteModal}
+              disabled={inviteSubmitting}
+              className="rounded-md px-2.5 py-1 text-xs font-medium text-[#64756B] hover:bg-[#F3F7F4] hover:text-[#1B2720] disabled:opacity-50"
+            >
+              Close
+            </button>
+          </div>
+          <form onSubmit={(event) => void handleInviteSubmit(event)} className="space-y-4 p-6">
+            <div>
+              <label htmlFor="staff-invite-email" className="mb-1.5 block text-xs font-medium text-[#4A5B51]">
+                Email
+              </label>
+              <input
+                id="staff-invite-email"
+                type="email"
+                autoComplete="email"
+                required
+                value={inviteEmail}
+                onChange={(event) => {
+                  setInviteEmail(event.target.value);
+                  setInviteFeedback(null);
+                }}
+                disabled={inviteSubmitting}
+                placeholder="name@example.com"
+                className="w-full rounded-lg border border-[#D2E4D9] bg-[#FAFDFB] px-3.5 py-2.5 text-sm text-[#1B2720] outline-none transition-colors placeholder:text-[#7F8F85] focus:border-[#1E964F] focus:bg-white disabled:opacity-60"
+              />
+            </div>
+            <div>
+              <label htmlFor="staff-invite-full-name" className="mb-1.5 block text-xs font-medium text-[#4A5B51]">
+                Full Name <span className="font-normal text-[#7F8F85]">(optional)</span>
+              </label>
+              <input
+                id="staff-invite-full-name"
+                type="text"
+                autoComplete="name"
+                maxLength={100}
+                value={inviteFullName}
+                onChange={(event) => {
+                  setInviteFullName(event.target.value);
+                  setInviteFeedback(null);
+                }}
+                disabled={inviteSubmitting}
+                placeholder="e.g. Faith Wanjiku"
+                className="w-full rounded-lg border border-[#D2E4D9] bg-[#FAFDFB] px-3.5 py-2.5 text-sm text-[#1B2720] outline-none transition-colors placeholder:text-[#7F8F85] focus:border-[#1E964F] focus:bg-white disabled:opacity-60"
+              />
+            </div>
+            <div>
+              <label htmlFor="staff-invite-role" className="mb-1.5 block text-xs font-medium text-[#4A5B51]">
+                Role
+              </label>
+              <select
+                id="staff-invite-role"
+                value={inviteRole}
+                onChange={(event) => {
+                  const role = event.target.value;
+                  if (role === 'kitchen' || role === 'admin') {
+                    setInviteRole(role);
+                    setInviteFeedback(null);
+                  }
+                }}
+                disabled={inviteSubmitting}
+                className="w-full rounded-lg border border-[#D2E4D9] bg-[#FAFDFB] px-3.5 py-2.5 text-sm text-[#1B2720] outline-none focus:border-[#1E964F] focus:bg-white disabled:opacity-60"
+              >
+                <option value="kitchen">Kitchen / Staff</option>
+                <option value="admin">Admin</option>
+              </select>
+            </div>
+            {inviteFeedback && (
+              <p
+                role={inviteFeedback.type === 'error' ? 'alert' : 'status'}
+                className={`rounded-lg border px-3.5 py-2.5 text-sm ${
+                  inviteFeedback.type === 'success'
+                    ? 'border-[#B8DCC5] bg-[#EBF6EF] text-[#176B3A]'
+                    : 'border-[#F0D5D2] bg-[#FCF3F2] text-[#9F3329]'
+                }`}
+              >
+                {inviteFeedback.message}
+              </p>
+            )}
+            <button
+              type="submit"
+              disabled={inviteSubmitting}
+              className="inline-flex min-h-[44px] w-full items-center justify-center rounded-lg bg-[#188043] px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#146B38] disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {inviteSubmitting ? 'Sending invite…' : 'Send Invite'}
+            </button>
+          </form>
+        </div>
+      </Modal>
+
       {/* Add / Edit Dish Modal with Image Upload */}
       <DishModal
         open={dishModalOpen}
@@ -1291,113 +1337,14 @@ export function AdminView(props: AdminViewProps) {
         onSave={handleSaveDish}
       />
 
-      {/* Order Detail Modal */}
-      <Modal
-        open={Boolean(selectedOrder)}
-        onClose={() => setSelectedOrderId(null)}
-        ariaLabel={selectedOrder ? `Order #${selectedOrder.ticketNumber} Details` : 'Order Details'}
-        maxWidthClass="max-w-md"
-      >
-        {selectedOrder && (
-          <div className="bg-white rounded-xl border border-[#DCE8E0] shadow-xl w-full overflow-hidden">
-            <div className="px-6 py-4 border-b border-[#EBF6EF] flex items-center justify-between">
-              <div>
-                <h3 className="font-display text-base font-bold text-[#1B2720]">
-                  Order #{selectedOrder.ticketNumber}
-                </h3>
-                <p className="text-xs text-[#64756B]">
-                  {selectedOrder.customerName} · {selectedOrder.phoneMasked}
-                </p>
-              </div>
-              <button
-                type="button"
-                aria-label="Close order details"
-                onClick={() => setSelectedOrderId(null)}
-                className="px-2.5 py-1 text-xs font-medium text-[#64756B] hover:text-[#1B2720] hover:bg-[#F3F7F4] rounded-md cursor-pointer"
-              >
-                Close
-              </button>
-            </div>
-            <div className="p-6 space-y-4">
-              <ul className="divide-y divide-[#EBF6EF]">
-                {selectedOrder.items.map((item) => (
-                  <li key={item.itemId} className="py-2.5 flex items-center justify-between gap-3">
-                    <button
-                      type="button"
-                      onClick={() => props.onToggleOrderItemReady(selectedOrder.id, item.itemId)}
-                      className="flex items-center gap-2.5 text-left text-sm cursor-pointer"
-                    >
-                      <span
-                        className={`w-4 h-4 rounded flex items-center justify-center border ${
-                          item.ready
-                            ? 'bg-[#188043] border-[#188043] text-white'
-                            : 'border-[#C9DDD1]'
-                        }`}
-                      >
-                        {item.ready && <Check className="w-3 h-3" aria-hidden="true" />}
-                      </span>
-                      <span className={item.ready ? 'line-through text-[#64756B]' : 'text-[#1B2720]'}>
-                        <strong className="font-mono">{item.quantity}×</strong> {item.name}
-                      </span>
-                    </button>
-                    <span className="font-mono text-xs text-[#4A5B51] tabular-nums">
-                      {formatCurrency((item.unitPrice ?? item.price) * item.quantity)}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-              <div className="pt-3 border-t border-[#EBF6EF] flex items-center justify-between text-sm font-semibold">
-                <span>Total ({selectedOrder.paymentStatus})</span>
-                <span className="font-mono text-[#188043] tabular-nums">
-                  {formatCurrency(selectedOrder.totalAmount)}
-                </span>
-              </div>
-              <div className="flex items-center justify-between gap-2 pt-1">
-                <select
-                  value={selectedOrder.orderStatus}
-                  onChange={(e) =>
-                    props.onUpdateOrderStatus(selectedOrder.id, e.target.value as OrderStatus)
-                  }
-                  className="flex-1 px-3 py-2 text-xs font-medium bg-[#FAFDFB] border border-[#D2E4D9] rounded-lg"
-                >
-                  <option value="Preparing">Preparing</option>
-                  <option value="Ready for Pickup">Ready for Pickup</option>
-                  <option value="Picked Up">Picked Up</option>
-                </select>
-                <button
-                  type="button"
-                  onClick={() => setSelectedOrderId(null)}
-                  className="px-4 py-2 text-xs font-semibold text-white bg-[#188043] hover:bg-[#146B38] rounded-lg cursor-pointer"
-                >
-                  Done
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-      </Modal>
-
       {/* Delete / Refund Confirmation Modal with optional stock restoration */}
       <ConfirmDialog
         open={Boolean(confirmDelete)}
-        title={
-          confirmDelete?.kind === 'refund'
-            ? `${confirmDelete.label}?`
-            : `Delete ${confirmDelete?.label ?? ''}?`
-        }
-        description={
-          confirmDelete?.kind === 'refund'
-            ? 'This payment will be marked as Refunded.'
-            : 'This action cannot be undone.'
-        }
-        confirmLabel={confirmDelete?.kind === 'refund' ? 'Confirm Refund' : 'Delete'}
-        checkboxLabel={
-          confirmDelete?.kind === 'order' || confirmDelete?.kind === 'refund'
-            ? 'Restore ordered meal quantities back to available stock'
-            : undefined
-        }
-        checkboxDefaultChecked={true}
+        title={`Archive ${confirmDelete?.label ?? ''}?`}
+        description="This hides the dish from the public menu while preserving historical order records."
+        confirmLabel="Archive"
         onConfirm={handleConfirmDelete}
+        busy={menuActionBusy}
         onCancel={() => setConfirmDelete(null)}
       />
     </div>

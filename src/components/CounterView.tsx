@@ -2,6 +2,19 @@ import { useMemo, useState } from 'react';
 import { CheckCircle2, Download, LogOut, Plus, Settings, Trash2 } from 'lucide-react';
 import type { MenuCategory, MenuItem, Order } from '../types';
 import { formatCurrency, formatTime } from '../utils/format';
+import { getSupabaseClient } from '../lib/supabase';
+
+interface PickupOrder {
+  id: string;
+  customer_name: string;
+  order_no: string;
+  status: string;
+  items: Array<{
+    name: string;
+    quantity: number;
+    unit_price_kes: number;
+  }>;
+}
 
 interface CounterViewProps {
   menu: MenuItem[];
@@ -44,6 +57,12 @@ export function CounterView({
 }: CounterViewProps) {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [adminEditorOpen, setAdminEditorOpen] = useState(false);
+  const [menuBusyId, setMenuBusyId] = useState<string | null>(null);
+  const [pickupCode, setPickupCode] = useState('');
+  const [pickupOrder, setPickupOrder] = useState<PickupOrder | null>(null);
+  const [pickupBusy, setPickupBusy] = useState(false);
+  const [pickupError, setPickupError] = useState<string | null>(null);
+  const [pickupNotice, setPickupNotice] = useState<string | null>(null);
 
   const [newName, setNewName] = useState('');
   const [newCategory, setNewCategory] = useState<MenuCategory>('Mains');
@@ -160,6 +179,33 @@ export function CounterView({
     }
   };
 
+  const handleUpdateDish = async (
+    itemId: string,
+    updates: Parameters<CounterViewProps['onUpdateMenuItem']>[1]
+  ) => {
+    setAdminError(null);
+    setMenuBusyId(itemId);
+    try {
+      await onUpdateMenuItem(itemId, updates);
+    } catch (error) {
+      setAdminError(error instanceof Error ? error.message : 'Could not save this dish.');
+    } finally {
+      setMenuBusyId(null);
+    }
+  };
+
+  const handleArchiveDish = async (itemId: string) => {
+    setAdminError(null);
+    setMenuBusyId(itemId);
+    try {
+      await onDeleteMenuItem(itemId);
+    } catch (error) {
+      setAdminError(error instanceof Error ? error.message : 'Could not archive this dish.');
+    } finally {
+      setMenuBusyId(null);
+    }
+  };
+
   const handleExportCsv = () => {
     const header = ['Ticket', 'Time', 'Customer', 'Items', 'Method', 'Payment', 'Total KES'];
     const rows = visibleOrders.map((o) => [
@@ -181,6 +227,44 @@ export function CounterView({
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
+  };
+
+  const verifyPickupCode = async (action: 'lookup' | 'hand_over') => {
+    setPickupBusy(true);
+    setPickupError(null);
+    setPickupNotice(null);
+    try {
+      const { data, error } = await getSupabaseClient().functions.invoke<{
+        order?: PickupOrder;
+        error?: string;
+      }>('verify-code', {
+        body: { action, pickupCode: pickupCode.trim().toUpperCase() },
+      });
+      if (error) {
+        let detail = error.message;
+        if (error.context instanceof Response) {
+          try {
+            const payload = await error.context.json() as { error?: string };
+            detail = payload.error ?? detail;
+          } catch {
+            // Use the Functions client message when the response has no JSON body.
+          }
+        }
+        throw new Error(detail);
+      }
+      if (!data?.order) {
+        throw new Error(data?.error ?? 'No active order was found for that pickup code.');
+      }
+      setPickupOrder(data.order);
+      if (action === 'hand_over') {
+        setPickupNotice(`Order ${data.order.order_no} has been collected.`);
+      }
+    } catch (error) {
+      setPickupOrder(null);
+      setPickupError(error instanceof Error ? error.message : 'Could not verify this pickup code.');
+    } finally {
+      setPickupBusy(false);
+    }
   };
 
   const radius = 56;
@@ -242,6 +326,90 @@ export function CounterView({
           </div>
         </div>
 
+        <section className="card-soft overflow-hidden">
+          <div className="px-6 py-4 bg-[#EBF6EF] border-b border-[#D2E4D9]">
+            <h2 className="font-display text-base font-semibold text-[#1E964F]">
+              Verify Pickup Code
+            </h2>
+            <p className="mt-1 text-xs text-[#4A5B51]">
+              Look up an active five-character code, then hand over the order.
+            </p>
+          </div>
+          <div className="p-6">
+            <form
+              onSubmit={(event) => {
+                event.preventDefault();
+                void verifyPickupCode('lookup');
+              }}
+              className="flex flex-col sm:flex-row gap-3"
+            >
+              <label htmlFor="counter-pickup-code" className="sr-only">Pickup code</label>
+              <input
+                id="counter-pickup-code"
+                type="text"
+                required
+                minLength={5}
+                maxLength={5}
+                autoCapitalize="characters"
+                autoComplete="off"
+                value={pickupCode}
+                onChange={(event) => {
+                  setPickupCode(event.target.value.toUpperCase());
+                  setPickupOrder(null);
+                  setPickupError(null);
+                  setPickupNotice(null);
+                }}
+                placeholder="Enter 5-character code"
+                className="w-full sm:max-w-xs px-3.5 py-2.5 font-mono tracking-widest uppercase text-sm bg-[#FAFDFB] border border-[#D2E4D9] rounded-lg text-[#1B2720] focus:outline-none focus:bg-white focus:border-[#1E964F]"
+              />
+              <button
+                type="submit"
+                disabled={pickupBusy || pickupCode.trim().length !== 5}
+                className="min-h-[42px] px-4 py-2 text-sm font-semibold text-white bg-[#1E964F] hover:bg-[#146B38] disabled:opacity-60 disabled:cursor-not-allowed rounded-lg cursor-pointer"
+              >
+                {pickupBusy ? 'Checking…' : 'Find Order'}
+              </button>
+            </form>
+
+            {pickupError && (
+              <p role="alert" className="mt-4 text-sm text-[#B43E32]">{pickupError}</p>
+            )}
+            {pickupNotice && (
+              <p role="status" className="mt-4 text-sm font-medium text-[#176B3A]">{pickupNotice}</p>
+            )}
+            {pickupOrder && (
+              <div className="mt-5 rounded-lg border border-[#DCE8E0] bg-[#FAFDFB] p-4">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <p className="font-semibold text-[#1B2720]">{pickupOrder.customer_name}</p>
+                    <p className="mt-1 text-xs text-[#64756B]">
+                      Order {pickupOrder.order_no} · {pickupOrder.status}
+                    </p>
+                  </div>
+                  {pickupOrder.status !== 'COLLECTED' && (
+                    <button
+                      type="button"
+                      disabled={pickupBusy}
+                      onClick={() => void verifyPickupCode('hand_over')}
+                      className="min-h-[40px] px-4 py-2 text-sm font-semibold text-white bg-[#1E964F] hover:bg-[#146B38] disabled:opacity-60 rounded-lg cursor-pointer"
+                    >
+                      {pickupBusy ? 'Processing…' : 'Hand over'}
+                    </button>
+                  )}
+                </div>
+                <ul className="mt-3 space-y-1 text-sm text-[#4A5B51]">
+                  {pickupOrder.items.map((item, index) => (
+                    <li key={`${item.name}-${index}`} className="flex justify-between gap-3">
+                      <span>{item.quantity} × {item.name}</span>
+                      <span>{formatCurrency(item.unit_price_kes * item.quantity)}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        </section>
+
         {/* Admin-Only Menu Editor */}
         {adminEditorOpen && (
           <section className="card-soft overflow-hidden">
@@ -284,7 +452,7 @@ export function CounterView({
                             onBlur={(e) => {
                               const val = e.target.value.trim();
                               if (val && val !== item.name) {
-                                onUpdateMenuItem(item.id, { name: val });
+                                void handleUpdateDish(item.id, { name: val });
                               }
                             }}
                             className="w-full min-w-[160px] px-3 py-1.5 text-sm border border-[#D2E4D9] rounded-lg bg-[#FAFDFB] text-[#1B2720] focus:outline-none focus:bg-white focus:border-[#1E964F]"
@@ -294,7 +462,7 @@ export function CounterView({
                           <select
                             value={item.category}
                             onChange={(e) =>
-                              onUpdateMenuItem(item.id, {
+                              void handleUpdateDish(item.id, {
                                 category: e.target.value as MenuCategory,
                               })
                             }
@@ -313,7 +481,7 @@ export function CounterView({
                             onBlur={(e) => {
                               const val = Number(e.target.value);
                               if (Number.isFinite(val) && val > 0 && val !== item.price) {
-                                onUpdateMenuItem(item.id, { price: val });
+                                void handleUpdateDish(item.id, { price: val });
                               }
                             }}
                             className="w-24 text-right font-mono px-3 py-1.5 text-sm border border-[#D2E4D9] rounded-lg bg-[#FAFDFB] text-[#1B2720] focus:outline-none focus:bg-white focus:border-[#1E964F] tabular-nums"
@@ -331,7 +499,7 @@ export function CounterView({
                                 val >= item.soldCount &&
                                 val !== item.initialStock
                               ) {
-                                onUpdateMenuItem(item.id, { initialStock: val });
+                                void handleUpdateDish(item.id, { initialStock: val });
                               }
                             }}
                             className="w-24 text-right font-mono px-3 py-1.5 text-sm border border-[#D2E4D9] rounded-lg bg-[#FAFDFB] text-[#1B2720] focus:outline-none focus:bg-white focus:border-[#1E964F] tabular-nums"
@@ -340,8 +508,9 @@ export function CounterView({
                         <td className="py-2.5 pl-3 text-right">
                           <button
                             type="button"
-                            onClick={() => onDeleteMenuItem(item.id)}
+                            onClick={() => void handleArchiveDish(item.id)}
                             aria-label={`Delete ${item.name}`}
+                            disabled={menuBusyId === item.id}
                             className="p-2 text-[#64756B] hover:text-[#B43E32] rounded-lg transition-colors cursor-pointer"
                           >
                             <Trash2 className="w-4 h-4" aria-hidden="true" />
