@@ -67,6 +67,22 @@ Deno.serve(async (request: Request) => {
 
     const orderId = String(prepared.order_id);
     const paymentId = String(prepared.payment_id);
+    if (prepared.reused === true) {
+      console.info('Reusing recent initiated payment; skipping duplicate STK Push:', {
+        orderId,
+        paymentId,
+      });
+      return jsonResponse({
+        orderId,
+        orderNo: prepared.order_no,
+        expiresAt: prepared.expires_at,
+        promptCreatedAt: prepared.prompt_created_at,
+        paymentStatus: 'INITIATED',
+        checkoutRequestId: prepared.checkout_request_id ?? null,
+        reused: true,
+      });
+    }
+
     try {
       const push = await startStkPush({
         phone,

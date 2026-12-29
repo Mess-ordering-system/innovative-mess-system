@@ -67,16 +67,55 @@ Deno.serve(async (request: Request) => {
       const receiptValue = stkCallback.CallbackMetadata?.Item?.find(
         (item) => item.Name === 'MpesaReceiptNumber'
       )?.Value;
-      const receipt = typeof receiptValue === 'string' ? receiptValue : null;
-      if (receipt) {
-        await confirmPaid(supabase, {
-          paymentId: payment.id,
-          receipt,
-          resultCode: 0,
-          resultDescription: stkCallback.ResultDesc ?? 'Payment confirmed by M-Pesa.',
-        });
-        return jsonResponse({ ResultCode: 0, ResultDesc: 'Accepted' });
+      const receipt = typeof receiptValue === 'string' ? receiptValue.trim() : null;
+      if (!receipt) {
+        throw new Error('Successful M-Pesa callback omitted MpesaReceiptNumber.');
       }
+
+      if (Deno.env.get('DARAJA_ENV') !== 'production') {
+        try {
+          const confirmation = await confirmPaid(supabase, {
+            paymentId: payment.id,
+            receipt,
+            resultCode: 0,
+            resultDescription: stkCallback.ResultDesc ?? 'Payment confirmed by M-Pesa.',
+          });
+          console.info('Sandbox payment callback confirmed:', {
+            paymentId: payment.id,
+            orderId: confirmation.order_id,
+            status: confirmation.status,
+            idempotent: confirmation.idempotent,
+          });
+          return jsonResponse({
+            ResultCode: 0,
+            ResultDesc: 'Accepted',
+            orderId: confirmation.order_id,
+            status: confirmation.status,
+          });
+        } catch (error) {
+          console.error('Sandbox confirm_paid failed:', {
+            paymentId: payment.id,
+            checkoutRequestId,
+            error: error instanceof Error ? error.message : 'Unknown confirmation error.',
+          });
+          throw error;
+        }
+      }
+
+      const verificationResult = await checkPayment(supabase, savedPayment);
+      if (verificationResult !== 'success') {
+        console.warn('Production payment callback awaits successful STK Query verification:', {
+          paymentId: payment.id,
+          checkoutRequestId,
+          verificationResult,
+        });
+      } else {
+        console.info('Production payment callback confirmed:', {
+          paymentId: payment.id,
+          checkoutRequestId,
+        });
+      }
+      return jsonResponse({ ResultCode: 0, ResultDesc: 'Accepted' });
     }
 
     if (stkCallback?.ResultCode !== undefined && stkCallback.ResultCode !== 0) {
@@ -101,7 +140,12 @@ Deno.serve(async (request: Request) => {
     await checkPayment(supabase, savedPayment);
     return jsonResponse({ ResultCode: 0, ResultDesc: 'Accepted' });
   } catch (error) {
-    console.error('mpesa-callback failed:', error);
-    return jsonResponse({ ResultCode: 0, ResultDesc: 'Callback recorded for processing' });
+    const message = error instanceof Error ? error.message : 'Unknown callback processing error.';
+    console.error('mpesa-callback failed:', message);
+    return jsonResponse({
+      ResultCode: 1,
+      ResultDesc: 'Callback processing failed.',
+      error: message,
+    }, 500);
   }
 });

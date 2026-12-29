@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   Minus,
   Plus,
@@ -53,6 +53,7 @@ export function CustomerView({
   const [mpesaPhone, setMpesaPhone] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [orderError, setOrderError] = useState<string | null>(null);
+  const submissionInFlight = useRef(false);
 
   const filteredMenu = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -92,6 +93,7 @@ export function CustomerView({
       : null;
 
   const handleStartPayment = async () => {
+    if (submissionInFlight.current) return;
     if (!customerName.trim()) {
       setOrderError('Enter your name to continue.');
       return;
@@ -101,6 +103,7 @@ export function CustomerView({
       setOrderError('Enter a valid Kenyan phone number.');
       return;
     }
+    submissionInFlight.current = true;
     setSubmitting(true);
     setOrderError(null);
     try {
@@ -118,6 +121,7 @@ export function CustomerView({
     } catch (err) {
       setOrderError(err instanceof Error ? err.message : 'Unable to submit order.');
     } finally {
+      submissionInFlight.current = false;
       setSubmitting(false);
     }
   };
@@ -446,6 +450,7 @@ export function CustomerView({
               </div>
               <button
                 type="button"
+                disabled={submitting}
                 aria-label="Close payment prompt"
                 onClick={() => {
                   setPaymentModalOpen(false);
@@ -534,6 +539,7 @@ export function CustomerView({
                     setPaymentModalOpen(false);
                     setOrderError(null);
                   }}
+                  disabled={submitting}
                   className="flex-1 min-h-[44px] px-4 py-2 text-sm font-medium text-[#1B2720] bg-[#EBF6EF] hover:bg-[#D7ECE0] rounded-lg transition-colors cursor-pointer"
                 >
                   Cancel

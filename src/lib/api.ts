@@ -15,6 +15,8 @@ export interface StartedOrder {
   expiresAt: string;
   promptCreatedAt: string;
   paymentStatus: 'INITIATED' | 'FAILED';
+  checkoutRequestId?: string | null;
+  reused?: boolean;
   message?: string;
 }
 
@@ -22,6 +24,7 @@ export interface OrderStatusData {
   id: string;
   order_no: string;
   customer_name: string;
+  maskedPhone: string;
   status: 'PENDING_PAYMENT' | 'PAID' | 'PREPARING' | 'READY' | 'COLLECTED' | 'EXPIRED' | 'CANCELLED';
   total_kes: number;
   needs_swap: boolean;
